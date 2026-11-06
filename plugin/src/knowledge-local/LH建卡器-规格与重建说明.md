@@ -99,7 +99,7 @@ async apply(level, { retainedData={}, uuid }={}, options={}) {
 
 | # | 现象 | 根因 | 状态 |
 |---|---|---|---|
-| 1 | 龙枪两背景专长/技能一件不给 | `advancement` 空壳（只有 `{"level":0}`，无 `type`/`_id`） | ✅ 已补 |
+| 1 | 示例战役两背景专长/技能一件不给 | `advancement` 空壳（只有 `{"level":0}`，无 `type`/`_id`） | ✅ 已补 |
 | 2 | 变体特性两个都给 | `ItemGrant.optional` 全 false | ✅ 5 个背景已改 |
 | 3 | 引导神力「找不到耗用项」 | `consumption.targets` 写死 uuid 而卡上装的是同名另一件 | ✅ 23 件改 identifier |
 | 4 | 替换武术重复 5 个 | 同一 uuid 跨 5 级各授一次 | ✅ 已清；**真解是 ItemChoice 替换级（待做）** |

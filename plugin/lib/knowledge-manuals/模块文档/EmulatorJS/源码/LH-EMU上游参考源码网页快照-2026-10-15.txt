@@ -1,0 +1,644 @@
+ (https://raw.githubusercontent.com/libretro/FBNeo/master/src/burner/libretro/retro_memory.cpp)
+citeturn43view0 [wordlim: 200] Crawled: today; Content type: text/plain; Source: open({"ref_id":"https://raw.githubusercontent.com/libretro/FBNeo/master/src/burner/libretro/retro_memory.cpp","lineno":null}); Total lines: 396
+L0: #include "retro_common.h"
+L1: #include "retro_memory.h"
+L2: 
+L3: // Cheevos support
+L4: static void* pMainRamData = NULL;
+L5: static size_t nMainRamSize = 0;
+L6: static bool bMainRamFound = false;
+L7: static int nMemoryCount = 0;
+L8: static struct retro_memory_descriptor sMemoryDescriptors[10] = {};
+L9: static bool bMemoryMapFound = false;
+L10: 
+L11: bool bLibretroSupportsSavestateContext = false;
+L12: 
+L13: static int StateGetMainRamAcb(BurnArea *pba)
+L14: {
+L15: 	if(!pba->szName)
+L16: 		return 0;
+L17: 	switch (BurnDrvGetHardwareCode() & HARDWARE_PUBLIC_MASK)
+L18: 	{
+L19: 		case HARDWARE_CAPCOM_CPS1:
+L20: 		case HARDWARE_CAPCOM_CPS1_QSOUND:
+L21: 		case HARDWARE_CAPCOM_CPS1_GENERIC:
+L22: 		case HARDWARE_CAPCOM_CPSCHANGER:
+L23: 		case HARDWARE_CAPCOM_CPS2:
+L24: 			if (strcmp(pba->szName, "CpsRamFF") == 0) {
+L25: 				pMainRamData = pba->Data;
+L26: 				nMainRamSize = pba->nLen;
+L27: 				bMainRamFound = true;
+L28: 			}
+L29: 			return 0;
+L30: 		case HARDWARE_CAPCOM_CPS3:
+L31: 			if (strcmp(pba->szName, "Main RAM") == 0) {
+L32: 				pMainRamData = pba->Data;
+L33: 				nMainRamSize = pba->nLen;
+L34: 				bMainRamFound = true;
+L35: 			}
+L36: 			return 0;
+L37: 		case HARDWARE_SNK_NEOCD:
+L38: 			if ((strcmp(pba->szName, "68K program RAM") == 0)) {
+L39: 				sMemoryDescriptors[nMemoryCount].flags     = RETRO_MEMDESC_SYSTEM_RAM;
+L40: 				sMemoryDescriptors[nMemoryCount].ptr       = pba->Data;
+L41: 				sMemoryDescriptors[nMemoryCount].start     = 0x00000000;
+L42: 				sMemoryDescriptors[nMemoryCount].len       = pba->nLen;
+L43: 				sMemoryDescriptors[nMemoryCount].select    = 0;
+L44: 				sMemoryDescriptors[nMemoryCount].addrspace = pba->szName;
+L45: 				bMemoryMapFound = true;
+L46: 				nMemoryCount++;
+L47: 			}
+L48: 			if ((strcmp(pba->szName, "Memory card") == 0)) {
+L49: 				sMemoryDescriptors[nMemoryCount].flags     = RETRO_MEMDESC_SAVE_RAM;
+L50: 				sMemoryDescriptors[nMemoryCount].ptr       = pba->Data;
+L51: 				sMemoryDescriptors[nMemoryCount].start     = 0x00800000;
+L52: 				sMemoryDescriptors[nMemoryCount].len       = pba->nLen;
+L53: 				sMemoryDescriptors[nMemoryCount].select    = 0;
+L54: 				sMemoryDescriptors[nMemoryCount].addrspace = pba->szName;
+L55: 				bMemoryMapFound = true;
+L56: 				nMemoryCount++;
+L57: 			}
+L58: 			return 0;
+L59: 		case HARDWARE_SNK_NEOGEO:
+L60: 		case HARDWARE_IGS_PGM:
+L61: 			if (strcmp(pba->szName, "68K RAM") == 0) {
+L62: 				pMainRamData = pba->Data;
+L63: 				nMainRamSize = pba->nLen;
+L64: 				bMainRamFound = true;
+L65: 			}
+L66: 			return 0;
+L67: 		case HARDWARE_PSIKYO:
+L68: 			// Psikyo (psikyosh and psikyo4 uses "All RAM")
+L69: 			if ((strcmp(pba->szName, "All RAM") == 0) || (strcmp(pba->szName, "68K RAM") == 0)) {
+L70: 				pMainRamData = pba->Data;
+L71: 				nMainRamSize = pba->nLen;
+L72: 				bMainRamFound = true;
+L73: 			}
+L74: 			return 0;
+L75: 		case HARDWARE_CAVE_68K_Z80:
+L76: 		case HARDWARE_CAVE_68K_ONLY:
+L77: 			// Cave (gaia driver uses "68K RAM")
+L78: 			if ((strcmp(pba->szName, "RAM") == 0) || (strcmp(pba->szName, "68K RAM") == 0)) {
+L79: 				pMainRamData = pba->Data;
+L80: 				nMainRamSize = pba->nLen;
+L81: 				bMainRamFound = true;
+L82: 			}
+L83: 			return 0;
+L84: 		case HARDWARE_SEGA_MEGADRIVE:
+L85: 			if ((strcmp(pba->szName, "RAM") == 0)) {
+L86: 				sMemoryDescriptors[nMemoryCount].flags     = RETRO_MEMDESC_SYSTEM_RAM;
+L87: 				sMemoryDescriptors[nMemoryCount].ptr       = pba->Data;
+L88: 				sMemoryDescriptors[nMemoryCount].start     = 0x00FF0000;
+L89: 				sMemoryDescriptors[nMemoryCount].len       = pba->nLen;
+L90: 				sMemoryDescriptors[nMemoryCount].select    = 0;
+L91: 				sMemoryDescriptors[nMemoryCount].addrspace = pba->szName;
+L92: 				bMemoryMapFound = true;
+L93: 				nMemoryCount++;
+L94: 			}
+L95: 			if ((strcmp(pba->szName, "NV RAM") == 0)) {
+L96: 				sMemoryDescriptors[nMemoryCount].flags     = RETRO_MEMDESC_SAVE_RAM;
+L97: 				sMemoryDescriptors[nMemoryCount].ptr       = pba->Data;
+L98: 				sMemoryDescriptors[nMemoryCount].start     = 0x00000000;
+L99: 				sMemoryDescriptors[nMemoryCount].len       = pba->nLen;
+L100: 				sMemoryDescriptors[nMemoryCount].select    = 0;
+L101: 				sMemoryDescriptors[nMemoryCount].addrspace = pba->szName;
+L102: 				bMemoryMapFound = true;
+L103: 				nMemoryCount++;
+L104: 			}
+L105: 			return 0;
+L106: 		case HARDWARE_SEGA_MASTER_SYSTEM:
+L107: 		case HARDWARE_SEGA_GAME_GEAR:
+L108: 			if ((strcmp(pba->szName, "sms") == 0)) {
+L109: 				pMainRamData = pba->Data;
+L110: 				nMainRamSize = pba->nLen;
+L111: 				bMainRamFound = true;
+L112: 			}
+L113: 			return 0;
+L114: 		case HARDWARE_NES:
+L115: 		case HARDWARE_FDS:
+L116: 		case HARDWARE_NVS:
+L117: 			if ((strcmp(pba->szName, "CPU Ram") == 0)) {
+L118: 				sMemoryDescriptors[nMemoryCount].flags     = RETRO_MEMDESC_SYSTEM_RAM;
+L119: 				sMemoryDescriptors[nMemoryCount].ptr       = pba->Data;
+L120: 				sMemoryDescriptors[nMemoryCount].start     = 0x00000000;
+L121: 				sMemoryDescriptors[nMemoryCount].len       = pba->nLen;
+L122: 				sMemoryDescriptors[nMemoryCount].select    = 0;
+L123: 				sMemoryDescriptors[nMemoryCount].addrspace = pba->szName;
+L124: 				bMemoryMapFound = true;
+L125: 				nMemoryCount++;
+L126: 			}
+L127: 			if ((strcmp(pba->szName, "Work Ram") == 0)) {
+L128: 				sMemoryDescriptors[nMemoryCount].flags     = RETRO_MEMDESC_SYSTEM_RAM;
+L129: 				sMemoryDescriptors[nMemoryCount].ptr       = pba->Data;
+L130: 				sMemoryDescriptors[nMemoryCount].start     = 0x00006000;
+L131: 				sMemoryDescriptors[nMemoryCount].len       = pba->nLen;
+L132: 				sMemoryDescriptors[nMemoryCount].select    = 0;
+L133: 				sMemoryDescriptors[nMemoryCount].addrspace = pba->szName;
+L134: 				bMemoryMapFound = true;
+L135: 				nMemoryCount++;
+L136: 			}
+L137: 			return 0;
+L138: 		case HARDWARE_SNK_NGP:
+L139: 		case HARDWARE_SNK_NGPC:
+L140: 			if ((strcmp(pba->szName, "Main Ram") == 0)) {
+L141: 				sMemoryDescriptors[nMemoryCount].flags     = RETRO_MEMDESC_SYSTEM_RAM;
+L142: 				sMemoryDescriptors[nMemoryCount].ptr       = pba->Data;
+L143: 				sMemoryDescriptors[nMemoryCount].start     = 0x00004000;
+L144: 				sMemoryDescriptors[nMemoryCount].len       = pba->nLen;
+L145: 				sMemoryDescriptors[nMemoryCount].select    = 0;
+L146: 				sMemoryDescriptors[nMemoryCount].addrspace = pba->szName;
+L147: 				bMemoryMapFound = true;
+L148: 				nMemoryCount++;
+L149: 			}
+L150: 			if ((strcmp(pba->szName, "Shared Ram") == 0)) {
+L151: 				sMemoryDescriptors[nMemoryCount].flags     = RETRO_MEMDESC_SYSTEM_RAM;
+L152: 				sMemoryDescriptors[nMemoryCount].ptr       = pba->Data;
+L153: 				sMemoryDescriptors[nMemoryCount].start     = 0x00007000;
+L154: 				sMemoryDescriptors[nMemoryCount].len       = pba->nLen;
+L155: 				sMemoryDescriptors[nMemoryCount].select    = 0;
+L156: 				sMemoryDescriptors[nMemoryCount].addrspace = pba->szName;
+L157: 				bMemoryMapFound = true;
+L158: 				nMemoryCount++;
+L159: 			}
+L160: 			return 0;
+L161: 		case HARDWARE_TOAPLAN_RAIZING:
+L162: 			if ((strcmp(pba->szName, "All Ram") == 0) || (strcmp(pba->szName, "All RAM") == 0) || (strcmp(pba->szName, "RAM") == 0)) {
+L163: 				pMainRamData = pba->Data;
+L164: 				nMainRamSize = pba->nLen;
+L165: 				bMainRamFound = true;
+L166: 			}
+L167: 			return 0;
+L168: 		default:
+L169: 			// For all other systems (?), main ram seems to be identified by either "All Ram" or "All RAM"
+L170: 			if ((strcmp(pba->szName, "All Ram") == 0) || (strcmp(pba->szName, "All RAM") == 0)) {
+L171: 				pMainRamData = pba->Data;
+L172: 				nMainRamSize = pba->nLen;
+L173: 				bMainRamFound = true;
+L174: 			}
+L175: 			return 0;
+L176: 	}
+L177: }
+L178: void CheevosInit()
+L179: {
+L180: 	INT32 nMin = 0;
+L181: 	BurnAcb = StateGetMainRamAcb;
+L182: 	BurnAreaScan(ACB_FULLSCAN, &nMin);
+L183: 	if (bMainRamFound) {
+L184: 		HandleMessage(RETRO_LOG_INFO, "[Cheevos] System RAM set to %p, size is %zu\n", pMainRamData, nMainRamSize);
+L185: 	}
+L186: 	if (bMemoryMapFound) {
+L187: 		struct retro_memory_map sMemoryMap = {};
+L188: 		sMemoryMap.descriptors = sMemoryDescriptors;
+L189: 		sMemoryMap.num_descriptors = nMemoryCount;
+L190: 		environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &sMemoryMap);
+L191: 	}
+L192: }
+L193: void CheevosExit()
+L194: {
+L195: 	pMainRamData = NULL;
+L196: 	nMainRamSize = 0;
+L197: 	bMainRamFound = false;
+L198: 	nMemoryCount = 0;
+L199: 	memset(sMemoryDescriptors, 0, sizeof(sMemoryDescriptors));
+L200: 	bMemoryMapFound = false;
+L201: }
+L202: 
+L203: void *retro_get_memory_data(unsigned id)
+L204: {
+L205: 	return id == RETRO_MEMORY_SYSTEM_RAM ? pMainRamData : NULL;
+L206: }
+L207: 
+L208: size_t retro_get_memory_size(unsigned id)
+L209: {
+L210: 	return id == RETRO_MEMORY_SYSTEM_RAM ? nMainRamSize : 0;
+L211: }
+L212: // Savestates support
+L213: #define SS_CONTEXT_NUM 5
+L214: static UINT8 *pStateBuffer;
+L215: static UINT32 nStateLen[SS_CONTEXT_NUM];
+L216: static UINT32 nStateTmpLen[SS_CONTEXT_NUM];
+L217: static UINT32 nTempSize;
+L218: static bool bScanOk;
+L219: static int nSavestateContext = RETRO_SAVESTATE_CONTEXT_NORMAL;
+L220: static int StateWriteAcb(BurnArea *pba)
+L221: {
+L222: 	nStateTmpLen[nSavestateContext] += pba->nLen;
+L223: 	// size is bigger than the buffer we are writing to, abort
+L224: 	if (nStateTmpLen[nSavestateContext] > nTempSize)
+L225: 	{
+L226: 		bScanOk = false;
+L227: 		return 1;
+L228: 	}
+L229: 	memcpy(pStateBuffer, pba->Data, pba->nLen);
+L230: 	pStateBuffer += pba->nLen;
+L231: 
+L232: 	return 0;
+L233: }
+L234: static int StateReadAcb(BurnArea *pba)
+L235: {
+L236: 	nStateTmpLen[nSavestateContext] += pba->nLen;
+L237: 	// size is bigger than the buffer we are loading from, abort
+L238: 	if (nStateTmpLen[nSavestateContext] > nTempSize)
+L239: 	{
+L240: 		bScanOk = false;
+L241: 		return 1;
+L242: 	}
+L243: 	memcpy(pba->Data, pStateBuffer, pba->nLen);
+L244: 	pStateBuffer += pba->nLen;
+L245: 
+L246: 	return 0;
+L247: }
+L248: static int StateLenAcb(BurnArea *pba)
+L249: {
+L250: 	nStateLen[nSavestateContext] += pba->nLen;
+L251: #ifdef FBNEO_DEBUG
+L252: 	HandleMessage(RETRO_LOG_INFO, "state debug: name %s, len %d, total %d\n", pba->szName, pba->nLen, nStateLen[nSavestateContext]);
+L253: #endif
+L254: 
+L255: 	return 0;
+L256: }
+L257: 
+L258: static INT32 LibretroAreaScan(INT32 nAction)
+L259: {
+L260: 	nStateTmpLen[nSavestateContext] = 0;
+L261: 	// The following value is sometimes used in game logic (xmen6p, ...),
+L262: 	// and will lead to various issues if not handled properly.
+L263: 	// On standalone, this value is stored in savestate files headers
+L264: 	// (and has special logic in runahead feature ?).
+L265: 	// Due to core's logic, this value is increased at each frame iteration,
+L266: 	// including multiple iterations of the same frame through runahead,
+L267: 	// but it needs to stay synced between multiple iterations of a given frame
+L268: 	SCAN_VAR(nCurrentFrame);
+L269: 	BurnAreaScan(nAction, 0);
+L270: 
+L271: 	// We want to serialize this for single-instance runahead, otherwise the counter increases faster
+L272: 	if (nAction & ACB_RUNAHEAD)
+L273: 		SCAN_VAR(nDiagInputHoldCounter);
+L274: 
+L275: 	return 0;
+L276: }
+L277: static void TweakScanFlags(INT32 &nAction)
+L278: {
+L279: 	// note: due to the fact all hosts would require the same version of hiscore.dat to properly scan the same memory ranges,
+L280: 	//       hiscores can't work reliably in a netplay environment, and we should never enable them in that context
+L281: 	nSavestateContext = RETRO_SAVESTATE_CONTEXT_NORMAL;
+L282: 	if (bLibretroSupportsSavestateContext)
+L283: 	{
+L284: 		environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &nSavestateContext);
+L285: 		// With RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, we can guess accurately
+L286: 		switch (nSavestateContext)
+L287: 		{
+L288: 			case RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE:
+L289: 				nAction |= ACB_RUNAHEAD;
+L290: 				break;
+L291: 			case RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY:
+L292: 				nAction |= ACB_2RUNAHEAD;
+L293: 				break;
+L294: 			case RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY:
+L295: 				EnableHiscores = false;
+L296: 				kNetGame = 1;
+L297: 				nAction |= ACB_NET_OPT;
+L298: 				break;
+L299: 		}
+L300: 	}
+L301: 	else
+L302: 	{
+L303: 		// With RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, we can't guess accurately, so let's use the safest tweaks (netplay)
+L304: 		int nAudioVideoEnable = -1;
+L305: 		environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &nAudioVideoEnable);
+L306: 		kNetGame = nAudioVideoEnable & 4 ? 1 : 0;
+L307: 		if (kNetGame == 1)
+L308: 		{
+L309: 			nSavestateContext = RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY;
+L310: 			EnableHiscores = false;
+L311: 			nAction |= ACB_NET_OPT;
+L312: 		}
+L313: 	}
+L314: }
+L315: size_t retro_serialize_size()
+L316: {
+L317: 	if (nBurnDrvActive == ~0U)
+L318: 		return 0;
+L319: 
+L320: 	// This is the size for retro_serialize, so it wants ACB_FULLSCAN | ACB_READ
+L321: 	// retro_unserialize doesn't call this function
+L322: 	INT32 nAction = ACB_FULLSCAN | ACB_READ;
+L323: 
+L324: 	// Tweaking from context
+L325: 	TweakScanFlags(nAction);
+L326: 
+L327: 	// Compute size
+L328: 	nStateLen[nSavestateContext] = 0;
+L329: 	BurnAcb = StateLenAcb;
+L330: 	LibretroAreaScan(nAction);
+L331: 
+L332: 	return nStateLen[nSavestateContext];
+L333: }
+L334: bool retro_serialize(void *data, size_t size)
+L335: {
+L336: 	if (nBurnDrvActive == ~0U)
+L337: 		return true;
+L338: #if 0
+L339: 	// Used to convert a standalone savestate we are loading into something usable by the libretro port
+L340: 	char convert_save_path[MAX_PATH];
+L341: 	snprintf_nowarn (convert_save_path, sizeof(convert_save_path), "%s%cfbneo%c%s.save", g_save_dir, PATH_DEFAULT_SLASH_C(), PATH_DEFAULT_SLASH_C(), BurnDrvGetTextA(DRV_NAME));
+L342: 	BurnStateLoad(convert_save_path, 1, NULL);
+L343: #endif
+L344: 
+L345: 	// We want ACB_FULLSCAN | ACB_READ for saving states
+L346: 	INT32 nAction = ACB_FULLSCAN | ACB_READ;
+L347: 	// Tweaking from context
+L348: 	TweakScanFlags(nAction);
+L349: 
+L350: 	BurnAcb = StateWriteAcb;
+L351: 	pStateBuffer = (UINT8*)data;
+L352: 	nTempSize = size;
+L353: 	bScanOk = true;
+L354: 
+L355: 	LibretroAreaScan(nAction);
+L356: 
+L357: 	// return false if scan failed
+L358: 	if (!bScanOk)
+L359: 		return false;
+L360: 
+L361: 	return true;
+L362: }
+L363: 
+L364: bool retro_unserialize(const void *data, size_t size)
+L365: {
+L366: 	if (nBurnDrvActive == ~0U)
+L367: 		return true;
+L368: 
+L369: 	// We want ACB_FULLSCAN | ACB_WRITE for loading states
+L370: 	INT32 nAction = ACB_FULLSCAN | ACB_WRITE;
+L371: 
+L372: 	// Tweaking from context
+L373: 	TweakScanFlags(nAction);
+L374: 	BurnAcb = StateReadAcb;
+L375: 	pStateBuffer = (UINT8*)data;
+L376: 	nTempSize = size;
+L377: 	bScanOk = true;
+L378: 
+L379: 	LibretroAreaScan(nAction);
+L380: 
+L381: 	// return false if scan failed
+L382: 	if (!bScanOk)
+L383: 		return false;
+L384: 
+L385: 	// Some driver require to recalc palette after loading savestates
+L386: 	BurnRecalcPal();
+L387: #if 0
+L388: 	// Used to convert a libretro savestate we are loading into something usable by standalone
+L389: 	char convert_save_path[MAX_PATH];
+L390: 	snprintf_nowarn (convert_save_path, sizeof(convert_save_path), "%s%cfbneo%c%s.save", g_save_dir, PATH_DEFAULT_SLASH_C(), PATH_DEFAULT_SLASH_C(), BurnDrvGetTextA(DRV_NAME));
+L391: 	BurnStateSave(convert_save_path, 1);
+L392: #endif
+L393: 
+L394: 	return true;
+L395: }
+--------------------------------------------------------------------------------
+ (https://raw.githubusercontent.com/EmulatorJS/RetroArch/v1.22.2/frontend/drivers/platform_emulatorjs.c)
+citeturn43view1 [wordlim: 200] Crawled: yesterday; Content type: text/plain; Source: open({"ref_id":"https://raw.githubusercontent.com/EmulatorJS/RetroArch/v1.22.2/frontend/drivers/platform_emulatorjs.c","lineno":null}); Total lines: 847
+L0: /* RetroArch - A frontend for libretro.
+L1:  * Copyright (C) 2010-2014 - Hans-Kristian Arntzen
+L2:  * Copyright (C) 2011-2017 - Daniel De Matteis
+L3:  * Copyright (C) 2012-2015 - Michael Lelli
+L4:  *
+L5:  * RetroArch is free software: you can redistribute it and/or modify it under the terms
+L6:  * of the GNU General Public License as published by the Free Software Found-
+L7:  * ation, either version 3 of the License, or (at your option) any later version.
+L8:  *
+L9:  * RetroArch is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+L10:  * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+L11:  * PURPOSE. See the GNU General Public License for more details.
+L12:  *
+L13:  * You should have received a copy of the GNU General Public License along with RetroArch.
+L14:  * If not, see <http://www.gnu.org/licenses/>.
+L15:  */
+L16: #include <emscripten/emscripten.h>
+L17: #include <emscripten/html5.h>
+L18: #include <emscripten/threading.h>
+L19: #include <string.h>
+L20: #include <malloc.h>
+L21: #include <stdio.h>
+L22: #include <fcntl.h>
+L23: #include <unistd.h>
+L24: #include <errno.h>
+L25: 
+L26: #include <file/config_file.h>
+L27: #include <queues/task_queue.h>
+L28: #include <file/file_path.h>
+L29: #include <string/stdstring.h>
+L30: #include <retro_timers.h>
+L31: #include <gfx/video_frame.h>
+L32: #include <glsym/glsym.h>
+L33: 
+L34: #ifdef HAVE_CONFIG_H
+L35: #include "../../config.h"
+L36: #endif
+L37: #ifndef IS_SALAMANDER
+L38: #include <lists/file_list.h>
+L39: #endif
+L40: 
+L41: #include "../frontend.h"
+L42: #include "../frontend_driver.h"
+L43: #include "../../configuration.h"
+L44: #include "../../content.h"
+L45: #include "../../command.h"
+L46: #include "../../defaults.h"
+L47: #include "../../file_path_special.h"
+L48: #include "../../paths.h"
+L49: #include "../../retroarch.h"
+L50: #include "../../verbosity.h"
+L51: #include "../../tasks/tasks_internal.h"
+L52: #include "../../cheat_manager.h"
+L53: #include "../../audio/audio_driver.h"
+L54: #ifdef HAVE_EXTRA_WASMFS
+L55: #include <emscripten/wasmfs.h>
+L56: #endif
+L57: 
+L58: #ifdef PROXY_TO_PTHREAD
+L59: #include <emscripten/wasm_worker.h>
+L60: #include <emscripten/proxying.h>
+L61: #include <emscripten/atomic.h>
+L62: #define PLATFORM_SETVAL(type, addr, val) emscripten_atomic_store_##type(addr, val)
+L63: #define PLATFORM_GETVAL(type, addr) emscripten_atomic_load_##type(addr)
+L64: #else
+L65: #define PLATFORM_SETVAL(type, addr, val) *addr = val
+L66: #define PLATFORM_GETVAL(type, addr) *addr
+L67: #endif
+L68: #include "platform_emscripten.h"
+L69: void emscripten_mainloop(void);
+L70: /* javascript library functions */
+L71: void PlatformEmscriptenWatchCanvasSizeAndDpr(double *dpr);
+L72: void PlatformEmscriptenWatchWindowVisibility(void);
+L73: void PlatformEmscriptenPowerStateInit(void);
+L74: void PlatformEmscriptenMemoryUsageInit(void);
+L75: void PlatformEmscriptenWatchFullscreen(void);
+L76: void PlatformEmscriptenGLContextEventInit(void);
+L77: void PlatformEmscriptenSetCanvasSize(int width, int height);
+L78: void PlatformEmscriptenSetWakeLock(bool state);
+L79: uint32_t PlatformEmscriptenGetSystemInfo(void);
+L80: typedef struct
+L81: {
+L82: #ifdef PROXY_TO_PTHREAD
+L83:    pthread_t program_thread_id;
+L84:    emscripten_lock_t raf_lock;
+L85:    emscripten_condvar_t raf_cond;
+L86: #endif
+L87:    uint64_t memory_used;
+L88:    uint64_t memory_limit;
+L89:    double device_pixel_ratio;
+L90:    enum platform_emscripten_browser browser;
+L91:    enum platform_emscripten_os os;
+L92:    int raf_interval;
+L93:    int canvas_width;
+L94:    int canvas_height;
+L95:    int power_state_discharge_time;
+L96:    float power_state_level;
+L97:    bool has_async_atomics;
+L98:    bool enable_set_canvas_size;
+L99:    bool disable_detect_enter_fullscreen;
+L100:    bool fullscreen;
+L101:    bool gl_context_lost;
+L102:    volatile bool power_state_charging;
+L103:    volatile bool power_state_supported;
+L104:    volatile bool window_hidden;
+L105:    volatile bool command_flag;
+L106: } emscripten_platform_data_t;
+L107: static emscripten_platform_data_t *emscripten_platform_data = NULL;
+L108: 
+L109: /* defined here since implementation is frontend dependent */
+L110: 
+L111: void retro_sleep(unsigned msec)
+L112: {
+L113: #if defined(EMSCRIPTEN_ASYNCIFY) && !defined(HAVE_THREADS)
+L114:    emscripten_sleep(msec);
+L115: #elif defined(EMSCRIPTEN_ASYNCIFY)
+L116:    if (emscripten_is_main_browser_thread())
+L117:       emscripten_sleep(msec);
+L118:    else
+L119:       emscripten_thread_sleep(msec);
+L120: #else
+L121:    /* also works on main thread, but uses busy wait */
+L122:    emscripten_thread_sleep(msec);
+L123: #endif
+L124: }
+L125: void cmd_savefiles(void)
+L126: {
+L127:    command_event(CMD_EVENT_SAVE_FILES, NULL);
+L128: }
+L129: 
+L130: void cmd_save_state(void)
+L131: {
+L132:    command_event(CMD_EVENT_SAVE_STATE, NULL);
+L133: }
+L134: 
+L135: void set_cheat(unsigned index, bool enabled, const char *code)
+L136: {
+L137:    retro_cheat_set(index, enabled, code);
+L138: }
+L139: 
+L140: void reset_cheat(void)
+L141: {
+L142:    retro_cheat_reset();
+L143: }
+L144: 
+L145: bool vsync = true;
+L146: void set_vsync(int enabled)
+L147: {
+L148:    vsync = (enabled == 1);
+L149:    platform_emscripten_set_main_loop_interval(enabled);
+L150: }
+L151: 
+L152: /* javascript callbacks */
+L153: void platform_emscripten_update_canvas_dimensions_cb(int width, int height, double *dpr)
+L154: {
+L155:    printf("[INFO] Setting real canvas size: %d x %d\n", width, height);
+L156:    emscripten_set_canvas_element_size("!canvas", width, height);
+L157:    if (!emscripten_platform_data)
+L158:       return;
+L159:    PLATFORM_SETVAL(u32, &emscripten_platform_data->canvas_width,        width);
+L160:    PLATFORM_SETVAL(u32, &emscripten_platform_data->canvas_height,       height);
+L161:    PLATFORM_SETVAL(f64, &emscripten_platform_data->device_pixel_ratio, *dpr);
+L162: }
+L163: void platform_emscripten_update_window_hidden_cb(bool hidden)
+L164: {
+L165:    if (!emscripten_platform_data)
+L166:       return;
+L167:    emscripten_platform_data->window_hidden = hidden;
+L168: }
+L169: void platform_emscripten_update_power_state_cb(bool supported, int discharge_time, float level, bool charging)
+L170: {
+L171:    if (!emscripten_platform_data)
+L172:       return;
+L173:    emscripten_platform_data->power_state_supported      = supported;
+L174:    emscripten_platform_data->power_state_charging       = charging;
+L175:    PLATFORM_SETVAL(u32, &emscripten_platform_data->power_state_discharge_time, discharge_time);
+L176:    PLATFORM_SETVAL(f32, &emscripten_platform_data->power_state_level,          level);
+L177: }
+L178: void platform_emscripten_update_memory_usage_cb(uint64_t used, uint64_t limit)
+L179: {
+L180:    if (!emscripten_platform_data)
+L181:       return;
+L182:    PLATFORM_SETVAL(u64, &emscripten_platform_data->memory_used,  used);
+L183:    PLATFORM_SETVAL(u64, &emscripten_platform_data->memory_limit, limit);
+L184: }
+L185: 
+L186: static void fullscreen_update(void *data)
+L187: {
+L188:    //command_event(CMD_EVENT_FULLSCREEN_TOGGLE, NULL);
+L189: }
+L190: void platform_emscripten_update_fullscreen_state_cb(bool state)
+L191: {
+L192:    if (state == emscripten_platform_data->fullscreen || (state && emscripten_platform_data->disable_detect_enter_fullscreen))
+L193:       return;
+L194: 
+L195:    emscripten_platform_data->fullscreen = state;
+L196:    platform_emscripten_run_on_program_thread_async(fullscreen_update, NULL);
+L197: }
+L198: 
+L199: void platform_emscripten_gl_context_lost_cb(void)
+L200: {
+L201:    printf("[WARN] WebGL context lost!\n");
+L202:    emscripten_platform_data->gl_context_lost = true;
+L203: }
+L204: void platform_emscripten_gl_context_restored_cb(void)
+L205: {
+L206:    printf("[INFO] WebGL context restored.\n");
+L207:    emscripten_platform_data->gl_context_lost = false;
+L208:    /* there might be a better way to do this, but for now this works */
+L209:    command_event(CMD_EVENT_REINIT, NULL);
+L210: }
+L211: 
+L212: void platform_emscripten_command_raise_flag()
+L213: {
+L214:    if (!emscripten_platform_data)
+L215:       return;
+L216:    emscripten_platform_data->command_flag = true;
+L217: }
+L218: 
+L219: /* platform specific c helpers */
+L220: /* see platform_emscripten.h for documentation. */
+L221: void platform_emscripten_run_on_browser_thread_sync(void (*func)(void*), void* arg)
+L222: {
+L223: #ifdef PROXY_TO_PTHREAD
+L224:    emscripten_proxy_sync(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(), func, arg);
+L225: #else
+L226:    func(arg);
+L227: #endif
+L228: }
+L229: void platform_emscripten_run_on_browser_thread_async(void (*func)(void*), void* arg)
+L230: {
+L231: #ifdef PROXY_TO_PTHREAD
+L232:    emscripten_proxy_async(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(), func, arg);
+L233: #else
+L234:    emscripten_async_call(func, arg, 0);
+L235: #endif
+L236: }
+L237: void platform_emscripten_run_on_program_thread_async(void (*func)(void*), void* arg)
+L238: {
+L239: #ifdef PROXY_TO_PTHREAD
+L240:    emscripten_proxy_async(emscripten_proxy_get_system_queue(), emscripten_platform_data->program_thread_id, func, arg);
+L241: #else
+

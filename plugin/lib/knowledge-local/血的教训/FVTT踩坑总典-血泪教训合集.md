@@ -7,7 +7,7 @@
 > - `FVTT技术资料\搓怪物做效果做mod任何时候，看到了一定要看仔细看\` —— **19 篇**既有坑书
 > - `Foundry模块\lh-crafting（模板）\_开发铁律.md` —— 该项目 **350 条**编号铁律
 > - `Foundry模块\lh-crafting（模板）\_进度与交接.md` —— 该项目 **49 节**逐版现场记录
-> - 若干历史项目（aeris-tokens / lh-world-sync / gacha-banner / 教学视频库 …）
+> - 若干历史项目（aeris-tokens / your-world-sync / gacha-banner / 教学视频库 …）
 
 ---
 
@@ -698,7 +698,7 @@
 ### 强制移动实现正解
 - 坑：一次铺 8 个法术，任何一个键废了全废，排查难度翻倍
   解法：**先打通 1 个，确认无误，再复制到同类**
-- 机制（金标准数值）：目标做**体质豁免**（DC = 8 + 施法者熟练加值 + 施法主属性调整值），失败才移动；移动途中**撞墙或撞生物**→目标受撞击**力场**伤害、撞到生物则该生物也受伤害；**强制移动不引发借机攻击**；玩家端只读计算，位移与伤害交给 GM 端 `globalThis.LHGM.request({ sceneId, ops:[{tokenId, move:{x,y,animate:true}}, {tokenId, damage:[{value,type}]}] })`
+- 机制（金标准数值）：目标做**体质豁免**（DC = 8 + 施法者熟练加值 + 施法主属性调整值），失败才移动；移动途中**撞墙或撞生物**→目标受撞击**力场**伤害、撞到生物则该生物也受伤害；**强制移动不引发借机攻击**；玩家端只读计算，位移与伤害交给 GM 端 `globalThis.YGM.request({ sceneId, ops:[{tokenId, move:{x,y,animate:true}}, {tokenId, damage:[{value,type}]}] })`
   磁轭手铳：消耗 1 次牵引（次数 = 熟练加值，长休回满）→ 点地图选方向 → 体质豁免（DC = 8 + prof + dexMod）→ 失败强制移动**至多 15 尺**；撞墙/撞生物 → 目标 2d6 力场、被撞生物 1d6 力场
   冲击印记（`FVTT房规\自然猎手\冲击印记.json`，midi 13.0.55 实测通过）：1 环塑能、VSM + 10gp 琥珀（不消耗）、距离自身、专注 1 分钟 → 弹「引爆撞击」Dialog → 左键点地图选方向 → 体质豁免（DC = 施法者法术 DC）→ 失败推 **10 尺**；撞生物双方各 `(环阶+1)d6` 力场；撞墙目标额外 +1d6；升环每环 +1d6
 - 移动计算蓝图（宏体内）：
@@ -795,7 +795,7 @@
 - **双形态武器：未实测「一个 AE 挂两个 changes 同加到同一 `system.traits.ci.value` Set」** —— 本批用「两个独立 AE、各 1 change」规避。
 - **双形态武器：「免疫魅惑/恐慌」本该写 `changes` 改条件免疫字段，本次未做，只把错的删了（原文自标为待办）。**
 - **双形态武器：`enforceBonusActions` 的取值来源/可选值全集** —— 原文只实测到 `"displayOnly"` 一种，以及 `"all"` / `actor.type` 两个判据分支。
-- **强迫目标移动：`LHGM.request` 的执行端实现细节** —— 原文只给了调用形态，没给玩家端/GM 端的鉴权或错误处理说明。
+- **强迫目标移动：`YGM.request` 的执行端实现细节** —— 原文只给了调用形态，没给玩家端/GM 端的鉴权或错误处理说明。
 - **AC/DAE：`moduleFunctionalityScopeInCombat` 那类设置的取值范围**（只在 Aeris 篇提到 `Disabled` → `Tactics`，未给全集）。
 <!-- 来源：血的教训-世界同步装置篇 / CSS面板配置篇 / 远程盲调UI篇 / 教学视频库优化篇 -->
 ## 血的教训-世界同步装置篇
@@ -989,10 +989,10 @@
 - 坑：**本项目（`persistentStorage: true`）绝不能删服务器文件夹** —— `storage/` 里的主快照与回档账本会被一起递归删除且不可恢复
   解法：只覆盖那 5 个文件（`module.json` / `scripts\world-sync.js` / `styles\world-sync.css` / `README.md` / `LICENSE`），`storage\` 原样不动 → 重进世界 → 验版本；其他模块才是「删整个文件夹 → 解压 → **重进世界**（模块清单在「加载世界」那一刻读入，只按 Ctrl+F5 不够）」
   证据：卸载模块会连 `storage/` 一起被递归删除 —— `dist/packages/package.mjs` 的 `uninstall` → `fs.rm(dir, {recursive:true, force:true})`（只有 `dist/packages/installer.mjs` 的安装/更新会保留）⇒ **升级永远用覆盖文件，不要「先卸载再装」**；要留底就导出到用户自己电脑
-- 坑：v1.3.4 发布时凭记忆写产物名 —— 以为包叫 `lh-world-sync-v1.3.4.zip`，实际是 `lh-world-sync.zip`
+- 坑：v1.3.4 发布时凭记忆写产物名 —— 以为包叫 `your-world-sync-v1.3.4.zip`，实际是 `your-world-sync.zip`
   解法：上线前先 `Get-ChildItem *.zip` 实测，**再打开 zip 读包内 `module.json` 的 `version`** 核对（防装错版本）
 - 坑：Release 附件名与 manifest 期望不一致 → 404
-  解法：**Release 附件名 = manifest 里 `download` 字段的期望名**（本项目 `.../releases/latest/download/lh-world-sync.zip` → 附件必须叫 `lh-world-sync.zip`）
+  解法：**Release 附件名 = manifest 里 `download` 字段的期望名**（本项目 `.../releases/latest/download/your-world-sync.zip` → 附件必须叫 `your-world-sync.zip`）
 - 坑：只验 manifest 的 version 就以为发成功
   解法：线上验证要端到端 —— `Invoke-WebRequest -Method Head` 打那个 latest URL，`HTTP 200` 且 `Content-Length` 与本地包**一字节不差**
 - 坑：拿字节数当内容结论 —— clone 的 git 工作区文件比 zip 大 21/32/292/408 字节，**恰好等于各自行数**
@@ -1199,7 +1199,7 @@
 
 - 坑：用户贴日志 `复制失败：Cannot read properties of undefined (reading 'writeText') @ foundry.mjs:115132`
   解法：**HTTP 服务器上 `navigator.clipboard` 是 undefined** —— 浏览器把 HTTP 页面视为**非安全上下文**，这不是代码笔误，是浏览器安全策略；复制一律用 `game.clipboard.copyPlainText(text)`（官方 API 自带降级：先查 `navigator.permissions`，有 granted/prompt 走 `writeText`，否则降级 `document.execCommand("copy")`）；**模块里所有复制动作一律用它，别自己碰 `navigator.clipboard`**
-  证据：`F:\BaiduSyncdisk\FVTT\Foundry Virtual Tabletop\resources\app\client\core\clipboard.js:19-34`；用户服务器 `http://146.56.232.12:30000`
+  证据：`F:\BaiduSyncdisk\FVTT\Foundry Virtual Tabletop\resources\app\client\core\clipboard.js:19-34`；用户服务器 `http://<你的服务器>:30000`
 
 ### 自绘深色面板：底部标准按钮黑字落黑底（§3）
 
@@ -1353,10 +1353,10 @@
 
 ### socket 委托
 - 坑：socket 频道名写自定义 `world.*`（如 `world.possessionCharm`）→ Foundry 服务器**静默丢弃**，PL emit 的请求 GM 永远收不到；现象极具迷惑性：「GM 自己用能成（走本地直调没过 socket），PL 用没反应」
-  解法：`game.socket.emit/on` 只转发 `module.<id>` 和 `system.<id>` 两种命名空间；一律用 `longhua-dm-toolkit` 那条已开 `socket:true` 的合法频道，靠 `action` 字段区分动作
+  解法：`game.socket.emit/on` 只转发 `module.<id>` 和 `system.<id>` 两种命名空间；一律用 `your-dm-toolkit` 那条已开 `socket:true` 的合法频道，靠 `action` 字段区分动作
   证据：L32、L88-89
 - 坑：借没开 `socket:true` 的模块（如 world-scripter）发消息 → 石沉大海
-  解法：该模块 manifest 必须有 `"socket": true`（longhua-dm-toolkit 的 module.json 已开）
+  解法：该模块 manifest 必须有 `"socket": true`（your-dm-toolkit 的 module.json 已开）
   证据：L32
 - 坑：socket 监听注册在顶层 → 丢（world-scripter 在 init 期求值时 `game.socket` / `game.users` 还没就绪）
   解法：放进 `Hooks.once("ready", ...)`
@@ -1365,12 +1365,12 @@
   解法：`game.users.activeGM` 判定，只让一个动手
   证据：L34
 - 坑：同一频道多个监听互相干扰
-  解法：同一 `module.<id>` 频道可挂多个监听，各按 `action` 门控（传送门 PortalDevice 与 LHGM 就是共用一个频道）
+  解法：同一 `module.<id>` 频道可挂多个监听，各按 `action` 门控（传送门 PortalDevice 与 YGM 就是共用一个频道）
   证据：L82
 
-### LHGM 委托
-- 坑：LHGM 不够用时在每个物品里各写一套 socket
-  解法：往 LHGM 的 `apply` 里加一种新 op 类型（一处加、所有物品共享）
+### YGM 委托
+- 坑：YGM 不够用时在每个物品里各写一套 socket
+  解法：往 YGM 的 `apply` 里加一种新 op 类型（一处加、所有物品共享）
   证据：L28
 - 坑：ops 里 `move` 的坐标取了中心点
   解法：token 的 x/y 是**左上角**坐标；拿中心点要减 `(width*格子尺寸)/2`（大体型也一样）
@@ -1381,7 +1381,7 @@
 - 坑：Region/传送门双向传送，人刚搬进去就被 Region 传走
   解法：先把目标搬到位、**再造门**
   证据：L38、L45
-- 模板写法：对敌/对场景收集 ops 交 GM —— `const ops=[]; ops.push({tokenId:tgt.id, addStatuses:["prone"]}); ops.push({tokenId:tgt.id, move:{x,y,animate:true}}); ops.push({tokenId:tgt.id, deleteFlag:{scope:"world", key:"xxx"}}); ops.push({tokenId:tgt.id, createEffects:[/*AE*/]}); if(ops.length) await globalThis.LHGM?.request({sceneId:canvas.scene.id, ops});`
+- 模板写法：对敌/对场景收集 ops 交 GM —— `const ops=[]; ops.push({tokenId:tgt.id, addStatuses:["prone"]}); ops.push({tokenId:tgt.id, move:{x,y,animate:true}}); ops.push({tokenId:tgt.id, deleteFlag:{scope:"world", key:"xxx"}}); ops.push({tokenId:tgt.id, createEffects:[/*AE*/]}); if(ops.length) await globalThis.YGM?.request({sceneId:canvas.scene.id, ops});`
   证据：L16-22
 
 ### 已弃用 / 移动 API
@@ -1571,8 +1571,8 @@
 - 坑：midi 优势/劣势 flag 路径写错（写成 `disadvantage.ability.save`）
   解法：自身豁免是 **`flags.midi-qol.disadvantage.save.{all,str,dex,con,int,wis,cha}`**；自身攻击 `advantage|disadvantage.attack.{all,mwak,rwak,msak,rsak,heal,other,save,util,school.<key>}`；授予方向 `flags.midi-qol.grants.(no)?(dis)?advantage.attack|save.*`；取消用 `noAdvantage`/`noDisadvantage`；**change 用 `mode:2`(ADD)、value `"1"`**
   证据：L68-73（坐实：midiFlags 探针 + 恶言相加）
-- 坑：以为对敌位移都要走 LHGM 世界脚本
-  解法：midi 原生 `MidiQOL.moveTokenAwayFromPoint(tokenRef, distFt, point, animate=true, checkCollision=false)`（背离某点推开，玩家端可用，midi 自己走 socket）、`MidiQOL.moveToken(tokenRef, newCenter, animate=true)`；爆心 AoE 取 `wf.template.x/y`、单体取施法者 token `.center`；失败者 `wf.failedSaves`（Set，元素是 Token）。LHGM 仍用于 midi 覆盖不到的场景操作（删场景文档、复杂连招）
+- 坑：以为对敌位移都要走 YGM 世界脚本
+  解法：midi 原生 `MidiQOL.moveTokenAwayFromPoint(tokenRef, distFt, point, animate=true, checkCollision=false)`（背离某点推开，玩家端可用，midi 自己走 socket）、`MidiQOL.moveToken(tokenRef, newCenter, animate=true)`；爆心 AoE 取 `wf.template.x/y`、单体取施法者 token `.center`；失败者 `wf.failedSaves`（Set，元素是 Token）。YGM 仍用于 midi 覆盖不到的场景操作（删场景文档、复杂连招）
   证据：L83-88
 - 坑：自身数值 AE 的 change 键写错
   解法：法术伤害 `system.bonuses.spell.damage`（mode2，`"2d6[fire]"` 可带类型）；法术 DC `system.bonuses.spell.dc`；法术攻击 `system.bonuses.msak.attack` + `system.bonuses.rsak.attack`；全局豁免 `system.bonuses.abilities.save`；抗性 `system.traits.dr.value`（**mode2 ADD**，value 填伤害类型字符串如 `"fire"`/`"force"`）；全速加值 `system.attributes.movement.bonus`（作用步行/攀爬/飞行/游泳全部）；单 `movement.walk` 只改步行、减半用 **mode1(乘)** `"0.5"`；AC `system.attributes.ac.bonus`
@@ -1583,7 +1583,7 @@
 - 坑：其它易错 API
   解法：临时生命 `actor.applyTempHP(n)`；伤害/治疗 `actor.applyDamage([{value, type:"fire"}])`（`type:"healing"` = 治疗）；最近敌 `MidiQOL.findNearby(-1, token, distFt, {includeIncapacitated:false})`（-1 = 敌对，相对）；状态 id `prone/blinded/incapacitated/restrained/frightened/grappled/stunned/poisoned/silenced`；每轮一次冷却 = 物品 `uses.max:"1"` + `recovery:[{period:"turnStart",type:"recoverAll"}]` + 主活动 `consumption.targets:[{type:"itemUses",value:"1"}]`
   证据：L103-109
-- 参考样本来源：恶言相加（specialDuration + dae flags + 劣势 change mode2）/ 火把（单体目标 choice:true）/ 希瓦（灯光参数）/ 坠星祈唤者（save 活动完整结构、affects.type:"enemy" 自动锁敌）/ 奥能科技拳套（击退几何，但其执行走 LHGM）
+- 参考样本来源：恶言相加（specialDuration + dae flags + 劣势 change mode2）/ 火把（单体目标 choice:true）/ 希瓦（灯光参数）/ 坠星祈唤者（save 活动完整结构、affects.type:"enemy" 自动锁敌）/ 奥能科技拳套（击退几何，但其执行走 YGM）
   证据：L114-119
 
 ---
@@ -1679,7 +1679,7 @@
 - 机制推断（**未逐一坐实，写代码别依赖**）：疑似 content 字符串在 DialogV2 内部渲染时经过富文本净化
   解法：不依赖机制推断也能安全写码 —— 任何弹窗交互取值都走按钮 callback / submit 回调读 DOM
   证据：L42-44
-- 修复后产物：`C:\Users\龙华\Desktop\智能体\FVTT房规\fvtt-Macro-角色休息.js`（v3，宏名「角色休息」，radio 长短休 + checkbox 角色列表 + 按钮 callback 读 DOM）
+- 修复后产物：`<工作目录>\FVTT房规\fvtt-Macro-角色休息.js`（v3，宏名「角色休息」，radio 长短休 + checkbox 角色列表 + 按钮 callback 读 DOM）
   证据：L110
 
 ---
@@ -1845,7 +1845,7 @@
   证据：L118
 - 简单陷阱：UUID 三轮 / DC flat / midi targets / 图标 404 / V13 面板 / 按钮轮询 / flag 兼容 → 《简单陷阱篇》
   证据：L119
-- socket 频道 / LHGM 委托 / 权限 / DM能PL不能 / 附身符七连环 / 光环 → 《之前踩过的坑.txt》
+- socket 频道 / YGM 委托 / 权限 / DM能PL不能 / 附身符七连环 / 光环 → 《之前踩过的坑.txt》
   证据：L120
 - 活动结构 / 特殊时长 / change 键全表 / 递归触发 / 原生位移 → 《制作妄质百变腕甲-踩坑与新知识.md》
   证据：L121
@@ -1857,7 +1857,7 @@
   证据：L124
 - v1.1.5 包漏 93 个样本 → 《发布校验与查证纪律篇》
   证据：L125
-- lh-world-sync 被外部审阅挑出 12 条、52 项单测全绿没抓到 → 《代码审阅自检清单篇》
+- your-world-sync 被外部审阅挑出 12 条、52 项单测全绿没抓到 → 《代码审阅自检清单篇》
   证据：L126
 - 拖动时头顶数字虚高一倍（`cap.cost + liveCostOf` 双倍记账）；蓝线折返与数字同屏却**不同源** → 《Aeris-Tokens改版篇》§9
   证据：L127
@@ -1958,7 +1958,7 @@
 - 坑：清理完不卸模块 ⇒ 下次同步又造新的
   解法：关掉/卸掉 `world-setting-sync`；`forien-copy-environment` 的导入路径里也有 `storage.setItem(data.key, data.value)`（`scripts/core.js:546`），属同类风险，一起注意
   证据：L136-137
-- 坑：HTTP 环境下用浏览器原生 `navigator.clipboard`（undefined）—— 用户服务器 `http://146.56.232.12:30000` 是 HTTP 环境
+- 坑：HTTP 环境下用浏览器原生 `navigator.clipboard`（undefined）—— 用户服务器 `http://<你的服务器>:30000` 是 HTTP 环境
   解法：必须用 `game.clipboard.copyPlainText`
   证据：L156
 - 方法论：用户世界里出现「数据看着不对但功能正常」的现象时，**先怀疑历史遗留的批量写入**，别急着改自己的代码；用 `_stats.createdTime` 分组，十分钟就能定性；发现是第三方模块干的，要给出**可指认的代码行号**，不要只说「可能是某个模块」
@@ -2179,8 +2179,8 @@
 - 46. 坑：以为 `"socket": true` 给了服务器权限
   解法：它只是布尔字段（`common/packages/base-package.mjs:387`）（`教学视频库优化篇:70-72`）
 - 47. 坑：自己重造委托通道
-  解法：世界里 `longhua-dm-toolkit` 已开 `"socket": true`，`world-scripter` 里有常驻 `LHGM` 委托脚本；模板 `ops.push({ tokenId: tgt.id, addStatuses: ["prone"] }); if (ops.length) await globalThis.LHGM?.request({ sceneId: canvas.scene.id, ops });`（`之前踩过的坑.txt:6-28`）
-- 48. 坑：多余绕 LHGM
+  解法：世界里 `your-dm-toolkit` 已开 `"socket": true`，`world-scripter` 里有常驻 `YGM` 委托脚本；模板 `ops.push({ tokenId: tgt.id, addStatuses: ["prone"] }); if (ops.length) await globalThis.YGM?.request({ sceneId: canvas.scene.id, ops });`（`之前踩过的坑.txt:6-28`）
+- 48. 坑：多余绕 YGM
   解法：midi 的活动效果（`activity.effects`）与位移 API 会自动以 GM 权限跑（`血的教训-强迫目标移动篇.md:152-153`）
 - 49. 坑：物品没有归属 actor 时 midi 拒绝结算（`简单陷阱篇:23`）
   解法：先确保物品挂在某个 actor 上
@@ -2253,7 +2253,7 @@
 - 80. 坑：想做「游戏内删服务器文件」—— 做不到
   解法：`manageFiles` 只有 `browseFiles`/`createDirectory`/`configurePath`，没有删除；HTTP 路由只有 GET/POST，**任何 DELETE 都是 404** ⇒ 做「清单面板 + 指引用户手动删」（`教学视频库优化篇:40-81`）
 - 81. 坑：HTTP 服务器上 `navigator.clipboard` 是 undefined（非安全上下文）
-  解法：复制一律用 `game.clipboard.copyPlainText(text)`（`教学视频库优化篇:85-96`；本项目服务器正是 `http://146.56.232.12:30000`）
+  解法：复制一律用 `game.clipboard.copyPlainText(text)`（`教学视频库优化篇:85-96`；本项目服务器正是 `http://<你的服务器>:30000`）
 
 ## 九 · 本地校验与交付纪律（82–92）
 - 82. 坑：中文文案里用英文半角双引号（U+0022）→ 提前闭合字符串 → `SyntaxError` → **模块整体静默加载失败**

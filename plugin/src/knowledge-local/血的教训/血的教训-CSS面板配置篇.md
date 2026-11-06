@@ -8,8 +8,8 @@
 >
 > **模块与环境背景（新 AI 接手必读）：**
 > - 模块位置：`01_跑团工具\Foundry模块\lh-video-lab\`，文件 = `module.json` / `scripts/video-lab.js`（约 1360 行）/ `styles/video-lab.css`（约 876 行）/ `lang/cn.json` / `README.md`。
-> - 用户环境：**FVTT v13.351 + dnd5e 5.3.3**，服务器 146.56.232.12:30000，用户用「复制粘贴整个文件夹」方式部署到 `Data/modules/`。
-> - 用户用的是 **Tidy5E 非标准卡**；世界里有 socketlib 频道 `module.longhua-dm-toolkit`、midi-qol、Plutonium 等大量模块。
+> - 用户环境：**FVTT v13.351 + dnd5e 5.3.3**，服务器 <你的服务器>:30000，用户用「复制粘贴整个文件夹」方式部署到 `Data/modules/`。
+> - 用户用的是 **Tidy5E 非标准卡**；世界里有 socketlib 频道 `module.your-dm-toolkit`、midi-qol、Plutonium 等大量模块。
 > - **本机 FVTT 源码（grep 全局 CSS 的唯一权威来源）**：`F:\BaiduSyncdisk\FVTT\Foundry Virtual Tabletop\resources\app\`，其中全局样式在 `public\css\foundry2.css`（14265 行）。
 >
 > 翻到本文件的任何 AI / 开发者 / 用户，请先花 3 分钟读完本节再动手。

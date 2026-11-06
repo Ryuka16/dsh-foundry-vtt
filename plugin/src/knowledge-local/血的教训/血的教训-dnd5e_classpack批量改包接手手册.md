@@ -32,7 +32,7 @@
 ## 一 · 环境常量（每次开工先复核一遍，可能变）
 
 ```
-世界      worldId 123 「特醇佳酿」  服务器 146.56.232.12:30000
+世界      worldId 123 「特醇佳酿」  服务器 <你的服务器>:30000
 Foundry   13.351
 dnd5e     5.3.3          ← 不是 wiki 上的 6.0.0，写法完全不同
 midi-qol  13.0.55
@@ -440,7 +440,7 @@ o.system.equipped = true; o.system.attunement = "attuned"; o.system.attuned = tr
 | 7 | 效果时长错 | 14 件 |
 | 8 | 背景变体特性未设 optional | 5 件 |
 | 9 | 空 cast uuid → utility | 3 件 |
-| 10 | 龙枪背景空壳 | 2 件 |
+| 10 | 示例战役背景空壳 | 2 件 |
 | 11 | `languages.value` `"all"` → `"ALL"` | 2 件 |
 | 12 | 孤儿效果 `disabled:true` | 2 件 |
 | 13 | `ac.calc` mode2 → mode5 | 1 件 |

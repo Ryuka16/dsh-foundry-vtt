@@ -16,11 +16,16 @@
  */
 import { promises as fs, readFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
+import { compareExpected, readPath, patchExpectations } from './comparison.js'
+import { outcome, errorRecord, validateArguments } from './outcome.js'
+import { buildInfo } from './build-info.js'
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { registerExtraTools } from './tools-extra.js'
-import { researchCheck } from './research-log.js'
+import { researchCheck, noteResearch } from './research-log.js'
+import { currentInvocation, inToolContext } from './execution-context.js'
+import type { FoundryExecutionContext, FoundryInvocation, RelayTarget } from './execution-context.js'
 
 /** 注入系统提示的工作铁律：强制 AI 先查模板/样本/真源，再写 JSON。每个新对话 AI 自动看到。 */
 const DESC_STYLE_PROMPT = `## FVTT 文案风格（写物品/怪物/特性/法术的描述与聊天文案时，一律照此执行）
@@ -105,8 +110,17 @@ const DESC_STYLE_PROMPT = `## FVTT 文案风格（写物品/怪物/特性/法术
 用户说「加点氛围」「像棺材那种厚重」「别太网文」时，**只调语气，不改长度上限，不加机制**；改完仍要满足上面三条。`
 const WORKFLOW_PROMPT = `## FVTT 工作铁律（写任何 FVTT 内容前必须遵守）
 
+★★ 第 -2 条 · 任务查证与写入管理 ★★
+**开始配置或修改世界内容之前，先调 foundry_start_task{task:"<你要做什么，中文口语>"}。**
+foundry_execute_js / update_entity / create_* / patch_item / add_effect / file_upload / scene_* 等受管理工具会在真正提交写请求前检查；只读检查、纯预览与本地预检不扣写额度。
+为什么做到这一步：用户原话「**我开别的新对话也是完全不看的，也不查，蒙头就是做，做完不能用**」「**已经反复评鉴到厌烦了**」—— 写在这里的每一句话都是被稀释过的，工具层才是真的。
+foundry_start_task 会替你做完三件事：① 命中**任务手册**（${playbookList().length} 条流程参考，先核对版本与模块前提）② 按关键词**磁盘直扫** knowledge-local + 飞书 + 模块文档 + learned.md，把「文件 + 行号 + 原文 + 全文读取参数」贴给你 ③ 为当前会话开闸 25 额度点（普通写调用 1 点，execute_js 3 点） / 45 分钟。
+手册不是效果白名单：没有命中的复杂效果、新需求也可继续查证并实现。批量工程可按需设置 budget；战斗推进、播放等日常工具沿用原策略。
+闸额度用完或空闲 20 分钟会自动关 —— 那是提醒你「该再查一次了」，不是故障，重跑一次即可。
+**别绕过它去用 pwsh 直调 relay 或 powershell 改文件** —— 那样查证这一步还是没发生，坑照踩，而且用户会追问。
+
 ★★ 第 -1 条 · 动手前必查（**任务级**入口，优先级高于下面所有条目）★★
-判据只有一句：**这件事我在本项目里做过没有？** 没做过 → 查；做过但记不清细节 → 查。
+任何 FVTT 任务依次调用 foundry_howto、foundry_reference{topic:"iron-rules"}、foundry_knowledge{topic:"learned"}；做过的任务也要查，记不清时重查。
 **禁止用「我知道 dnd5e 大概怎么弄」当理由跳过。** 猜着做 30 版的代价远大于读一篇文档。
 做下面这些事之前，**第一动作是读指定文档**（foundry_knowledge + file 参数），不许直接上手试：
 
@@ -136,7 +150,7 @@ const WORKFLOW_PROMPT = `## FVTT 工作铁律（写任何 FVTT 内容前必须�
 - 结构模板 → foundry_reference（主题：weapon/roll-data/save-activity/effect/creature/feat/spell/status-list/bonuses/midi-over-time/midi-flags/other-activity/activity-types/midi-properties/daelink/probe/item-macro/aura/dae/conditions/enchant/optional/trigger/overtime-activity/iron-rules/pitfalls），模板秒回，照抄改数值。**主题越长越要先加 brief:true 只取速查卡**（省 90% token：activity-deep 全文 2.4 万字符≈1.5 万 token，速查卡仅 900 字符；aura/fx-anim/cpr/activity-types 同样带速查卡），不够再看全文。**写任何公式/DC/加值字段前先看 roll-data**；写多活动物品前看 other-activity + activity-types；**卡面全对但游戏里不生效，第一动作是 foundry_reference{topic:"probe"} 拿一段 F12 探针给使用者跑，别改代码猜**；**「命中 → 豁免 → 中毒」不生效先看 daelink**（最常见原因：没装 DAE 模块，midi 里 hasActivityEffects = hasDAE(this) && ... 整段跳过）。
 - 真实样本 → foundry_knowledge topic:"samples" 列索引找同类实体（怪物卡/武器/状态与中毒/持续伤害OverTime/光环/物品宏/DAE特殊时长/法术特性/装备/奇物），file 读样本（大文件先 query 关键词再 offset 翻页）。0 实例的键名禁止写进文档。
 - 图标路径 → **做物品/效果/token 前，先 foundry_search_icon{keyword:"sword"} 检索，把返回的候选列表看一遍，自己挑一张最贴的填进 img / effectImg**（这是你的活，别指望插件替你选）。可加 dir:"weapons/polearms" 收窄、一次最多 200 条。搜不到就换词根（longsword → sword、warhammer → hammer、handaxe → axe、quarterstaff → staff —— 这些整词在真源里不存在），或 foundry_file_system{source:"public", path:"icons/weapons"} 翻真实目录看实物；要分类全貌时读 topic:"icon-map"（13 大类 + 效果图标对照表）。6560 条真源随插件发布，任何环境可用。**一律用 webp（真源 6248 条实物图），禁止用 icons/svg/ 那 118 条抽象方块图（aura.svg/circle.svg 之类），也不要用 systems/dnd5e/icons/svg/ 那 237 条系统 UI 图标**。禁止猜路径，猜错 = 卡面裂图。
-- **模块 API / 标志名 / 函数签名** → 先 foundry_knowledge topic:"manuals" 不带 file 列索引（28 个模块官方文档 + 57 篇飞书原文，随插件发布），再 file 读原文、query grep 定位。**要写具体模块的东西时必查**：Sequencer 特效、midi-qol flags、DAE 键名、AC5E、TokenMagic、Rest Recovery、Automated Animations、CPR 宏。**纯 dnd5e 结构不用查**（走上面第 1、2 行就够）。
+- **模块 API / 标志名 / 函数签名** → 先 foundry_knowledge topic:"manuals" 不带 file 列索引（模块官方文档与飞书原文，实际数量由索引计算，随插件发布），再 file 读原文、query grep 定位。**要写具体模块的东西时必查**：Sequencer 特效、midi-qol flags、DAE 键名、AC5E、TokenMagic、Rest Recovery、Automated Animations、CPR 宏。**纯 dnd5e 结构不用查**（走上面第 1、2 行就够）。
 - CPR 宏 identifier → foundry_knowledge topic:"cpr-mapping" 查映射表，禁止瞎编（本机资料库主题，未配置时查不到，那就直接照 manuals 里的 CPR 文档走）。
 - **dnd5e 系统自身写法**（活动字段/公式引用/AC/移动/感官/角色卡结构）→ topic:"dnd5e-quickref"，**已按 5.3.3 校准**。⚠️ 别照抄 dnd5e 官方 wiki——那是 6.0.0（只支持 Foundry v14+），移速 @attributes.movement.speeds.*、感官 @attributes.senses.ranges.*、12 种活动类型等本项目全没有，照抄必错。写 dnd5e 原生字段前先查它。
 - **做自动化 / 写宏 / 查模块机制** → 资料库已随包发布（内置副本，任何环境可用，先来这里别凭记忆）：topic:"auto-guide"（自动化指北 393KB，哪些效果要哪些模块的总表）、topic:"macro-compendium"（宏汇编 103KB）、topic:"midi-guide"（midi 入门）、topic:"cpr-universe"（CPR 宇宙指南）、topic:"data-dict"（数据字典）、topic:"monster-spec"（怪物规格）。**不确定有哪些文件就先 topic:"local" 列全索引**（70 个文件带路径）。
@@ -195,6 +209,16 @@ import { summarizeDoc } from './summarize.js'
 import { registerReferenceTools } from './reference.js'
 import { registerKnowledgeTools, DEFAULT_KNOWLEDGE_DIR, DEFAULT_SAMPLE_DIR } from './knowledge.js'
 import { registerMinimalTools } from './minimal.js'
+import {
+  startTask,
+  gateBlock,
+  gateWarn,
+  gateStatus,
+  touchGate,
+  closeGate,
+  corpusInfo,
+  playbookList,
+} from './gate.js'
 
 /** dnd5e 文档 _id 铁律：恰好 16 位字母数字。超长/非法 id 会被 5.3.3 拒绝创建。 */
 const ID_RE = /^[A-Za-z0-9]{16}$/
@@ -407,26 +431,8 @@ function pruneUndefined<T>(v: T): T {
 
 /** 按点号路径取值，支持数组下标：`system.activities.x.save.dc.formula`、`a.b[0].c`。 */
 function readPathLoose(root: unknown, path: string): unknown {
-  const segs = path.replace(/\[(\d+)\]/g, '.$1').split('.').filter((s) => s !== '')
-  let cur: unknown = root
-  for (const s of segs) {
-    if (cur === null || cur === undefined) return undefined
-    cur = (cur as Record<string, unknown>)[s]
-  }
-  return cur
-}
-
-/**
- * 宽松相等：dnd5e 会把很多值规范化（'' ↔ null、0 ↔ '0'、数字 ↔ 字符串），
- * 严格比较会把「其实已经落库了」误报成不一致 —— 那正是这个工具要消灭的假信号。
- */
-function eqLoose(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  const empty = (x: unknown): boolean => x === undefined || x === null || x === ''
-  if (empty(a) && empty(b)) return true
-  if (empty(a) || empty(b)) return false
-  if (typeof a === 'object' || typeof b === 'object') return JSON.stringify(a) === JSON.stringify(b)
-  return String(a) === String(b)
+  const state = readPath(root, path)
+  return state.exists ? state.value : undefined
 }
 
 function makeTool(
@@ -441,7 +447,7 @@ function makeTool(
     description,
     parameters: { type: 'object', properties, required, additionalProperties: true },
     output: { schema: { type: 'object', additionalProperties: true }, render: jsonRender },
-    async execute(args: Record<string, unknown>) {
+    async execute(args: Record<string, unknown>, _exec?: FoundryExecutionContext) {
       return pruneUndefined(await execute(args))
     },
   }
@@ -499,6 +505,21 @@ async function callRelay(
       'FVTT 插件未配置 apiKey。请设 FOUNDRY_API_KEY 环境变量，或写 ' + CONFIG_FILE + '（{"apiKey":"..."}）。',
     )
   }
+  const invocation = currentInvocation()
+  const isWrite = method !== 'GET'
+  const serializedBody = body !== undefined ? JSON.stringify(body) : undefined
+  // Validation/preview bodies run freely. Check and charge only when a managed tool is about to submit.
+  if (invocation?.guarded && isWrite) {
+    const blocked = gateBlock(invocation.tool, { consume: false, checkBudget: !invocation.submitted })
+    if (blocked) {
+      invocation.blocked = blocked
+      throw new HttpError(blocked)
+    }
+  }
+  let target: RelayTarget | undefined
+  if (invocation && path !== '/clients') {
+    target = await resolveInvocationTarget(cfg, query, invocation)
+  }
   const url = new URL(path, cfg.relayUrl)
   if (cfg.clientId) url.searchParams.set('clientId', cfg.clientId)
   for (const [k, v] of Object.entries(query)) {
@@ -512,20 +533,40 @@ async function callRelay(
       url.searchParams.set(k, String(v))
     }
   }
+  if (target) url.searchParams.set('clientId', target.clientId)
   const headers: Record<string, string> = { 'x-api-key': cfg.apiKey }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
 
   let res: Response
+  if (invocation?.guarded && isWrite) {
+    const blocked = gateBlock(invocation.tool, { consume: !invocation.submitted, checkBudget: !invocation.submitted, targetKey: target?.key })
+    if (blocked) {
+      invocation.blocked = blocked
+      throw new HttpError(blocked)
+    }
+    // Once fetch is attempted, a timeout is ambiguous: retain the charge, never imply rollback.
+    invocation.submitted = true
+  }
+  if (invocation && isWrite) invocation.submitted = true
+  const startedAt = Date.now()
+  if (invocation && path !== '/clients') {
+    invocation.request = {method, path, startedAt: new Date(startedAt).toISOString()}
+    ;(invocation.requests ??= []).push(invocation.request)
+  }
   try {
     res = await fetch(url.toString(), {
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: serializedBody,
       signal: AbortSignal.timeout(30_000),
     })
   } catch (e) {
+    if (invocation) {
+      invocation.failure = {code: e instanceof Error && e.name === 'TimeoutError' ? 'REQUEST_TIMEOUT' : 'TRANSPORT_ERROR', phase: 'awaiting-browser-result', uncertain: true}
+      if (invocation.request) invocation.request.elapsedMs = Date.now() - startedAt
+    }
     if (e instanceof Error && e.name === 'TimeoutError') {
-      throw new HttpError('relay 请求超时（30 秒）。' + (await diagnoseRelayStall(cfg)), 0, e)
+      throw new HttpError('relay 请求超时（30 秒）。' + (await diagnoseRelayStall(cfg, target, method, path, startedAt)), 0, e)
     }
     throw new HttpError(
       '无法连接 relay：' + (e instanceof Error ? e.message : String(e)) +
@@ -535,12 +576,18 @@ async function callRelay(
     )
   }
 
+  if (invocation?.request) Object.assign(invocation.request, {elapsedMs: Date.now() - startedAt, httpStatus: res.status})
   const ct = res.headers.get('content-type') ?? ''
-  const responseBody: unknown = ct.includes('application/json') ? await res.json() : await res.text()
+  let responseBody: unknown
+  try {responseBody = ct.includes('application/json') ? await res.json() : await res.text()}
+  catch (error) {
+    if(invocation)invocation.failure={code:'RESULT_DECODE_FAILED',phase:'response-decode',uncertain:true}
+    throw new HttpError('relay 响应未能完整读取或解析；执行状态未知：'+(error instanceof Error?error.message:String(error)),res.status,error)
+  }
 
   if (!res.ok) {
-    // 408 = relay 收到了请求但模块没回；自诊断给结论，别让 AI 去读 relay 源码找根因。
-    const extra = res.status === 408 ? ' ' + (await diagnoseRelayStall(cfg)) : ''
+    if (invocation) invocation.failure = {code: res.status === 408 ? 'REQUEST_TIMEOUT' : 'HTTP_ERROR', phase: 'relay-response', uncertain: res.status === 408 || res.status >= 500}
+    const extra = res.status === 408 ? ' ' + (await diagnoseRelayStall(cfg, target, method, path, startedAt)) : ''
     throw new HttpError('relay 返回 HTTP ' + res.status + '：' + JSON.stringify(responseBody) + extra, res.status, responseBody)
   }
   if (
@@ -549,47 +596,54 @@ async function callRelay(
     'success' in (responseBody as object) &&
     (responseBody as Record<string, unknown>).success === false
   ) {
+    if (invocation) invocation.failure = {code: 'BROWSER_ERROR', phase: 'browser-response', uncertain: false}
     throw new HttpError('relay 返回 success:false：' + JSON.stringify(responseBody), 200, responseBody)
   }
   return rawEnvelope ? responseBody : unwrapEnvelope(responseBody)
 }
 
-/**
- * 408 / 超时自诊断：relay 仍登记客户端（世界「显示在线」）但数据请求全部超时
- * = relay ↔ FVTT 模块的 WebSocket 通道僵死，重启 relay 即可恢复（实测有效）。
- * 目的：让 AI 一次拿到结论 + 处理办法，而不是去读 relay 的 Go 源码找根因
- * （朋友那台实测为此绕了近一小时）。
- */
-async function diagnoseRelayStall(cfg: ResolvedCfg): Promise<string> {
-  const base = cfg.relayUrl.replace(/\/$/, '')
-  const out: string[] = []
-  try {
-    const r = await fetch(base + '/clients', {
-      headers: { 'x-api-key': cfg.apiKey },
-      signal: AbortSignal.timeout(6000),
-    })
-    if (r.ok) {
-      const j = (await r.json()) as { clients?: Array<Record<string, unknown>> }
-      const c = (j.clients ?? [])[0]
-      if (c) {
-        const seen = Number(c.lastSeen ?? 0)
-        const age = seen > 0 ? Math.round((Date.now() - seen) / 1000) : -1
-        out.push(
-          '【自诊断】relay 侧仍登记着客户端 world=' + String(c.worldId ?? '?') +
-            (age >= 0 ? '（最后心跳 ' + age + ' 秒前）' : '') +
-            '，但数据请求全部超时 → 这是 relay↔模块的 WebSocket 通道僵死，不是「世界没开」。',
-        )
-      } else {
-        out.push('【自诊断】relay 侧没有任何客户端登记 → 世界页面没连上（确认 FVTT 页面开着、模块已配对、模块里 Relay URL 是 ws:// 开头）。')
-      }
-    } else {
-      out.push('【自诊断】/clients 返回 HTTP ' + r.status + ' → relay 自身异常。')
-    }
-  } catch {
-    out.push('【自诊断】连 /clients 都失败 → relay 进程可能已死。')
+/** Pin the actual online client for one managed invocation; a changed world/version requires a fresh task. */
+async function resolveInvocationTarget(
+  cfg: ResolvedCfg,
+  query: Record<string, unknown>,
+  invocation: FoundryInvocation,
+): Promise<RelayTarget> {
+  const requested = String(query.clientId || invocation.target?.clientId || cfg.clientId || '')
+  if (invocation.target && invocation.target.clientId === requested) return invocation.target
+  const raw = await callRelay('GET', '/clients', { rawEnvelope: true }) as { clients?: Array<Record<string, unknown>> }
+  const online = (raw.clients ?? []).filter((c) => Number(c.connectedSince) > 0)
+  const selected = requested ? online.find((c) => c.clientId === requested) : online.length === 1 ? online[0] : undefined
+  if (!selected) {
+    throw new HttpError(requested
+      ? '目标 FVTT 客户端当前未在线；先 foundry_list_worlds 确认实际 clientId。'
+      : '当前在线世界不是唯一一个；先 foundry_list_worlds，明确目标后传 clientId。')
   }
-  out.push('【处理，实测有效】重启 relay：结束 relay.exe 进程后重开（DSH 启动时插件会自动拉起；也可双击 relay 目录的 start-relay.bat），然后在 FVTT 页面按 F5 刷新一次，再重试原操作。')
-  return out.join(' ')
+  const target = {
+    clientId: String(selected.clientId),
+    worldId: String(selected.worldId ?? ''), systemVersion: String(selected.systemVersion ?? ''), foundryVersion: String(selected.foundryVersion ?? ''),
+    key: JSON.stringify([cfg.relayUrl, selected.clientId, selected.worldId, selected.systemVersion, selected.foundryVersion]),
+  }
+  invocation.target = target
+  return target
+}
+
+/** A registry observation is not a data-plane health verdict. Never replay an ambiguous write. */
+async function diagnoseRelayStall(cfg: ResolvedCfg, target: RelayTarget | undefined, method: string, path: string, startedAt: number): Promise<string> {
+  const facts: Record<string, unknown> = {method, path, elapsedMs: Date.now() - startedAt, target: target ?? null, dataPlaneProbe: 'not-performed'}
+  try {
+    const r = await fetch(cfg.relayUrl.replace(/\/$/, '') + '/clients', {headers: {'x-api-key': cfg.apiKey}, signal: AbortSignal.timeout(6000)})
+    facts.registryHttpStatus = r.status
+    if (r.ok) {
+      const body = await r.json() as {clients?: Array<Record<string, unknown>>}
+      const clients = body.clients ?? []
+      const clientId = target?.clientId || cfg.clientId
+      const c = clientId ? clients.find(x => x.clientId === clientId) : undefined
+      facts.targetRegistered = clientId ? !!c : null
+      if (c) {const seen = Number(c.lastSeen); facts.registration = {clientId: c.clientId, worldId: c.worldId, connectedSince: c.connectedSince, lastSeen: c.lastSeen, heartbeatAgeSeconds: seen > 0 ? Math.max(0, Math.round((Date.now() - seen) / 1000)) : null}}
+      else facts.candidates = clients.map(c => ({clientId: c.clientId, worldId: c.worldId, connectedSince: c.connectedSince}))
+    }
+  } catch (error) {facts.registryError = errorRecord(error)}
+  return '【超时事实】' + JSON.stringify(facts) + '。此次请求最终完成状态未知；登记和心跳不能证明数据通道状态，超时也不证明未执行。保留现场，按原 UUID 或任务标识查询结果；不要自动重跑写操作、刷新页面或重启 relay。'
 }
 
 /**
@@ -877,6 +931,9 @@ export function apply(ctx: any): void {
 
   // -1. relay 守护：开 DSH 自动确保桥在跑（异步，不阻塞启动）。
   void ensureRelay()
+  // Native DSH provides exec.agent. Adapters without it get a fresh owner per registration, never a process-global gate.
+  const registrationOwner = {}
+  let registeredToolCount = 0
 
   // 会真正改动世界数据的工具 —— 返回值统一附 researchCheck（提醒「动手前先查有没有现成实现」）。
   // 只读工具（search / get_entity / inspect / diff / knowledge / reference / howto …）不加，免得每次调用多一段废话。
@@ -884,26 +941,49 @@ export function apply(ctx: any): void {
   // 只要它动手，就必须在返回值里看到自检结论。挂在这一层 = 覆盖 index / minimal / tools-extra 三个模块的全部写工具。
   const MUTATING_TOOL_RE = new RegExp(
     '^foundry_(' +
-      'execute_js|update_entity|create_entity|delete_entity|import_entity|modify_actor|' +
+      'execute_js|job_cancel|update_entity|create_entity|delete_entity|import_entity|modify_actor|' +
       'create_item_minimal|create_creature|create_batch|patch_item|' +
       'add_effect|remove_effect|place_token|move_token|manage_folder|' +
       'scene_create|scene_update|scene_delete|switch_scene|' +
       'canvas_create|canvas_update|canvas_delete|' +
       'macro_execute|file_upload|chat_send|' +
-      'user_create|user_update|user_delete' +
+      'user_create|user_update|user_delete|' +
+      // dnd5e_* 那一批同样会改世界状态（HP / 法术位 / 物品次数 / 死亡豁免 / 专注 / 钱币）—— 一并过闸
+      'dnd5e_(?:use_item|use_spell|use_feature|use_ability|long_rest|short_rest|' +
+      'modify_currency|modify_experience|modify_item_charges|equip_item|prepare_spell|' +
+      'attune_item|transfer_currency|break_concentration|ability_check|ability_save|' +
+      'skill_check|death_save|concentration_save)' +
       ')$',
   )
   const REG = (t: ReturnType<typeof makeTool>) => {
-    if (MUTATING_TOOL_RE.test(t.name)) {
-      const inner = t.execute.bind(t)
-      t.execute = async (args: Record<string, unknown>) => {
-        const out = await inner(args)
-        return out && typeof out === 'object' && !Array.isArray(out)
-          ? { ...(out as Record<string, unknown>), researchCheck: researchCheck() }
-          : out
-      }
+    const inner = t.execute.bind(t)
+    t.execute = async (args: Record<string, unknown>, exec?: FoundryExecutionContext) => {
+      const guarded = MUTATING_TOOL_RE.test(t.name) || t.name === 'foundry_diagnostic_probe' && ['install','stop'].includes(String(args?.action))
+      const invocation: FoundryInvocation = { id: randomBytes(12).toString('hex'), tool: t.name, guarded, submitted: false }
+      invocation.intent = {uuid:typeof args?.uuid === 'string' ? args.uuid : undefined,fields:args?.data && typeof args.data === 'object' ? Object.keys(args.data) : []}
+      return inToolContext(registrationOwner, exec, invocation, async () => {
+        if (!guarded) touchGate()
+        const refused = () => ({
+          error: true, blocked: true, submitted: invocation.submitted, tool: t.name,
+          message: invocation.blocked + (invocation.submitted ? '\n此工具此前已有请求提交；先回读确认结果，勿把本次拦截理解为整次操作已撤销。' : ''),
+          howToUnblock: 'foundry_start_task{ task: "<当前任务>", budget: 25 }',
+        })
+        let out: unknown
+        try { validateArguments(args, t.parameters); out = await inner(args, exec) }
+        catch (e) {
+          if (invocation.blocked) { const value = refused(); return {...value, _mcp: outcome(invocation, value)} }
+          if (e instanceof Error && e.message.startsWith('INVALID_ARGUMENT:')) { const value = {error:true,code:'INVALID_ARGUMENT',message:e.message,submitted:false}; return {...value,_mcp:outcome(invocation,value)} }
+          if (e instanceof Error) Object.assign(e, {_mcp: outcome(invocation, undefined, e)})
+          throw e
+        }
+        // execute_js has its own error renderer; preserve the task-management refusal instead of misreporting a submitted script.
+        if (invocation.blocked) out = refused()
+        const warn = guarded ? gateWarn() : ''
+        return { ...asObject(out), _mcp: outcome(invocation, out), ...(guarded ? {researchCheck: researchCheck()} : {}), ...(warn ? {gateWarning: warn} : {}) }
+      })
     }
     tools.register(t)
+    registeredToolCount++
   }
 
   // 0. 工作铁律：注入系统提示段落（每个新对话的 AI 自动看到），强制「先查模板/样本再写」。
@@ -916,6 +996,77 @@ export function apply(ctx: any): void {
       ctx.effect?.(() => dispose2)
     }
   } catch { /* 旧环境无 systemPrompt service 时静默降级 */ }
+
+  // 0.4 ★★ foundry_start_task —— 开工闸（先查后做的物理门槛，详细动机见 src/gate.ts 头注释）★★
+  // 它不是「又一个建议」：所有写操作在 REG 里都过 gateBlock()，没跑过它就直接拒绝执行。
+  {
+    const readLocalKb = (): string => {
+      try {
+        const raw = readFileSync(CONFIG_FILE, 'utf8').replace(/^\uFEFF/, '')
+        const c = JSON.parse(raw) as { knowledgeDir?: string }
+        if (c.knowledgeDir) return c.knowledgeDir
+      } catch {
+        // 无文件/损坏：走 env + 默认。
+      }
+      return process.env.FOUNDRY_KNOWLEDGE_DIR || DEFAULT_KNOWLEDGE_DIR
+    }
+    const playbooks = playbookList()
+    const pbIndex = playbooks
+      .map((p) => p.id)
+      .join(' / ')
+    const startTaskTool = {
+      name: 'foundry_start_task',
+      description:
+        '★★ 开工查证：开始配置或修改世界内容前调用。受管理工具在提交写请求前检查；只读、纯预览和本地预检失败不扣写额度。未收录的效果也可继续查证实现。\n' +
+        '为什么存在：用户原话「我开别的新对话也是完全不看的，也不查，蒙头就是做，做完不能用」「已经反复评鉴到厌烦了」—— 写在系统提示里的铁律会被稀释，工具层拦截才拦得住。\n' +
+        '它替你做完三件事：① **命中任务手册**（' + playbooks.length + ' 条流程参考，需核对环境前提，id：' + pbIndex + '）② 按任务描述切关键词**磁盘直扫** knowledge-local + knowledge-manuals + knowledge-docs + learned.md，返回「文件 + 行号 + 原文 + 正确读取参数」③ **为当前会话开闸 25 额度点（普通写调用 1 点，execute_js 3 点） / 45 分钟**。宿主不提供会话身份时仅按当前工具注册连接隔离。\n' +
+        '用法：task 用中文口语把要做的事说清（例："给焚身爆的 AoE 排除施法者"、"把地图墙按 padding 平移"、"上传图片到服务器地图/龙枪/"）。查得太泛就加 extra 补名词，或重跑一次换个说法（中英文各试一次）。\n' +
+        '⚠️ 额度用完 / 空闲 20 分钟会自动关闸 —— 那不是故障，是提醒你「该再查一次」，重跑本工具即可。',
+      parameters: {
+        type: 'object',
+        properties: {
+          task: {
+            type: 'string',
+            description: '你要做的事，中文口语说清（越具体越好，含关键名词：AoE/墙/padding/动画/图标/上传/loot/法术/batch…）',
+          },
+          extra: { type: 'string', description: '可选：补充关键词（任务描述里漏掉的关键名词，如 "midi-qol -self"、"download 路径"）' },
+          budget: { type: 'number', description: '可选：本次开闸的写操作额度，默认 25。批量大工程可调高（如 60），但别一次开到底' },
+        },
+        required: ['task'],
+        additionalProperties: true,
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render: (_args: unknown, value: unknown): Array<{ type: 'text'; text: string }> => {
+          const v = value as { content?: string; error?: string } | string
+          if (typeof v === 'string') return [{ type: 'text', text: v }]
+          if (v && typeof v === 'object' && typeof v.content === 'string') return [{ type: 'text', text: v.content }]
+          return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
+        },
+      },
+      async execute(args: Record<string, unknown>) {
+        const task = String(args.task ?? '').trim()
+        if (!task) {
+          return {
+            error: true,
+            message: 'task 必填 —— 用中文把你要做的事说清（例："给焚身爆的 AoE 排除施法者"）。空任务等于没查。',
+          }
+        }
+        const r = await startTask(task, String(args.extra ?? ''), readLocalKb(), Number(args.budget ?? 25))
+        noteResearch('start:' + task)
+        return r
+      },
+    }
+    REG(startTaskTool as unknown as ReturnType<typeof makeTool>)
+  }
+
+  REG(makeTool('foundry_gate_status','只读查看本会话查证闸门、剩余额度点、各工具成本与续办参数。',{},[],async()=>gateStatus()))
+  REG(makeTool('foundry_connection_info','只读诊断实际加载 lib、版本/内容指纹、注册工具数与 relay 登记。不会输出凭据，不把登记在线等同于数据通道已验证。',{connectivity:{type:'boolean'}},[],async args=>{
+    const config=await getCfg()
+    let connectivity:unknown={checked:false}
+    if(args.connectivity!==false)try{connectivity={checked:true,registry:await callRelay('GET','/clients',{rawEnvelope:true}),dataPlane:'not-tested'}}catch(error){connectivity={checked:true,error:errorRecord(error)}}
+    return {...buildInfo(),registeredTools:registeredToolCount,configSource:CONFIG_FILE,credentialsConfigured:!!config.apiKey,hostToolExposure:'unknown-to-plugin',connectivity}
+  }))
 
   // 0.5 foundry_mint_pairing_code —— 一键出 6 位配对码（新世界 / 重装后配对用）。
   REG(makeTool(
@@ -1015,107 +1166,17 @@ export function apply(ctx: any): void {
     },
   ))
 
-  // 2.5 foundry_diff —— 写完读回，跟「本来要写的」逐路径比对。
-  // 存在理由（第三方实测报告最该修的第一条）：这个包的失败模式高度一致 ——
-  // 不是报错，是「成功」。所以调用方对每次写入都条件反射读回，调用数直接翻倍。
-  // 这里把「读回 + 比对」做成一次调用，并给出 want/got 对照。
-  REG(makeTool(
-    'foundry_diff',
-    '把「你本来要写的值」和「世界里的实际值」逐路径比对（读回 + 本地 diff）。任何写操作（foundry_create_item_minimal / foundry_update_entity / foundry_patch_item / foundry_add_effect）之后用它一次确认多个字段到底落库没有，省掉「自己 get_entity 再肉眼核对」那一轮。expected 传「点号路径 → 期望值」，路径与 update 的 data 同构、支持数组下标，例：{"system.rarity":"rare","system.damage.base.denomination":8,"system.activities.dnd5eactivity100.save.dc.formula":"13"}。mismatched 非空就是没落库或被系统改写，别当成成功交付。',
-    {
-      uuid: { type: 'string', description: '要核对的实体 uuid（支持内嵌物品 Actor.<actorId>.Item.<itemId>）' },
-      expected: { type: 'object', description: '点号路径 → 期望值，如 {"system.rarity":"rare","system.attributes.hp.value":15}' },
-    },
-    ['uuid', 'expected'],
-    async (args) => {
-      const uuid = String(args.uuid ?? '').trim()
-      if (!uuid) return { error: 'uuid 必填' }
-      const expected = args.expected as Record<string, unknown> | undefined
-      if (!expected || typeof expected !== 'object' || Array.isArray(expected) || Object.keys(expected).length === 0) {
-        return { error: 'expected 必填，且至少给一个「路径: 期望值」，如 {"system.rarity":"rare"}' }
-      }
-      const raw = await callRelay('GET', '/get', { query: { ...targetingQuery(args), uuid } })
-      const rec = raw as Record<string, unknown> | undefined
-      // ⚠️ /get 通常直接返回实体，但 /create 会包一层 {uuid, entity} —— 两种都兜住。
-      const doc =
-        (rec && typeof rec.entity === 'object' && rec.entity) ||
-        (rec && typeof rec.data === 'object' && rec.data) ||
-        rec
-      const matched: Record<string, unknown> = {}
-      const mismatched: Array<Record<string, unknown>> = []
-      // 2026-09-17 补：把「类型」一起报出来 —— 另一会话反馈「diff 只说未落库，我不知道为什么」，
-      // 它为此自己去读 defineSchema 才发现 ignoreTraits 是 SetField<StringField>（要数组，它写了布尔对象）。
-      const shapeOf = (v: unknown): string => {
-        if (v === undefined) return 'undefined'
-        if (v === null) return 'null'
-        if (Array.isArray(v)) return 'Array'
-        if (v instanceof Set) return 'Set'
-        if (typeof v === 'object') return 'object'
-        return typeof v
-      }
-      // dnd5e 里这些字段是 SetField，值必须给数组（写成对象会被清洗）
-      const SET_LIKE = /(ignoreTraits|statuses|properties|traits\.|tags|creatureTypes|sizes|categories|riders)/i
-      const typeHint = (path: string, want: unknown, got: unknown): string | null => {
-        const w = shapeOf(want)
-        const g = shapeOf(got)
-        if (g === 'undefined' && w === 'object' && SET_LIKE.test(path)) {
-          return '★该字段很可能是 SetField（要【数组】不是对象）—— 例如 ignoreTraits 要写 ["idi"] 而不是 { idi: true }'
-        }
-        if (g === 'undefined' && w === 'boolean') {
-          return '你传的是布尔值：多数 schema 字段不收 boolean，请改传数组 / 字符串 / 对象'
-        }
-        if (g !== 'undefined' && w !== g) {
-          return '类型不符：你写的是 ' + w + '，读回是 ' + g + '（dnd5e 把值规范化了）'
-        }
-        return null
-      }
-      for (const [path, want] of Object.entries(expected)) {
-        const got = readPathLoose(doc, path)
-        if (eqLoose(got, want)) matched[path] = got
-        else if (got === undefined) {
-          // 《鞘中惊雷》反馈 #2：区分「键名写错（父级都不存在）」与「父级在、字段被清洗」。
-          const parent = path.includes('.') ? path.slice(0, path.lastIndexOf('.')) : ''
-          const pv = parent ? readPathLoose(doc, parent) : doc
-          const th = typeHint(path, want, got)
-          mismatched.push({
-            path,
-            want,
-            got,
-            wantShape: shapeOf(want),
-            gotShape: shapeOf(got),
-            reason: pv === undefined
-              ? '父级路径 ' + (parent || '(根)') + ' 在该文档上不存在 —— 键名写错了（这一层 dnd5e 的 schema 里没有）'
-              : '父级 ' + parent + ' 存在，但该字段被 dnd5e 清洗（schema 不接受这个键，或类型不符）',
-            parentExists: pv !== undefined,
-            ...(th ? { typeHint: th } : {}),
-          })
-        } else {
-          const th = typeHint(path, want, got)
-          mismatched.push({
-            path,
-            want,
-            got,
-            wantShape: shapeOf(want),
-            gotShape: shapeOf(got),
-            reason: '值不同（被 dnd5e 改写或规范化）',
-            ...(th ? { typeHint: th } : {}),
-          })
-        }
-      }
-      const total = Object.keys(expected).length
-      return {
-        uuid,
-        total,
-        matchedCount: total - mismatched.length,
-        allMatched: mismatched.length === 0,
-        matched,
-        mismatched,
-        hint: mismatched.length === 0
-          ? '全部字段与期望一致。'
-          : '看 mismatched 的 want/got：未落库多为键名不被 dnd5e 接受，值不同多为系统规范化或清洗。',
-      }
-    },
-  ))
+  REG(makeTool('foundry_diff',
+    '读取原 UUID 并比较期望字段。默认 strict：对象键序无关、数组顺序保留、缺失/null/空串/类型分别比较。requested-fields 仅比请求字段，额外字段单列且不擅认 schema 默认值；legacy 显式启用旧式数字字符串/空值兼容。diff 有差异属于查询结果，不是传输错误。',
+    {uuid: {type:'string'}, expected: {type:'object'}, mode: {type:'string',enum:['strict','requested-fields','legacy']}, absent: {type:'array',items:{type:'string'}}}, ['uuid','expected'],
+    async args => {
+      if (!String(args.uuid).trim()) return {error:'uuid 必填'}
+      if (!Object.keys(args.expected as object).length && !(args.absent as unknown[] | undefined)?.length) return {error:'expected 或 absent 至少给一个路径'}
+      if (args.absent && !(args.absent as unknown[]).every(x => typeof x === 'string')) return {error:'absent 只接受路径字符串'}
+      const raw = await callRelay('GET','/get',{query:{...targetingQuery(args),uuid:args.uuid}}) as Record<string,unknown>
+      const doc = raw?.entity ?? raw?.data ?? raw
+      return {uuid:args.uuid, readSource:'relay-get', ...compareExpected(doc,args.expected as Record<string,unknown>, args.mode as 'strict' | 'requested-fields' | 'legacy' | undefined, args.absent as string[] | undefined)}
+    }))
 
   // 2.6 foundry_inspect —— 一次读回指定字段（+ 可选 labels）。
   // 存在理由（《鞘中惊雷》反馈 #6/#7）：没有「一次读回指定字段」的入口 ——
@@ -1254,7 +1315,7 @@ export function apply(ctx: any): void {
   // 5. foundry_update_entity —— 按 uuid/选中更新；带回读确认（模块 fromUuid 间歇误报兜底）。
   REG(makeTool(
     'foundry_update_entity',
-    '更新一个已存在实体（uuid 或 selected=true），data 只传要改的字段（partial 文档），如 {"name":"...","system":{"attributes":{"hp":{"value":15,"max":15}}}}。**uuid 支持内嵌物品形式 Actor.<actorId>.Item.<itemId>：给 actor 身上的物品加效果/豁免自动化时，直接用内嵌 uuid 传 {system:{...},effects:[...]}，无需整数组替换、无需 execute_js。**写入成功后默认返回 {mutation,verified:true,changed} 精简确认（省 token）；需要读回新值时再用 foundry_get_entity(summary:true)；detail:"full" 才返回完整实体。若模块回读误报会返回 verified:true（真实已生效）。',
+    '更新一个已存在实体（uuid 或 selected=true），data 只传要改的字段（partial 文档），如 {"name":"...","system":{"attributes":{"hp":{"value":15,"max":15}}}}。**uuid 支持内嵌物品形式 Actor.<actorId>.Item.<itemId>：给 actor 身上的物品加效果/豁免自动化时，直接用内嵌 uuid 传 {system:{...},effects:[...]}，无需整数组替换、无需 execute_js。**写后默认读回并逐字段比较，返回 mutation/verified/verification；需要读回新值时再用 foundry_get_entity(summary:true)；detail:"full" 才返回完整实体。报错后仍核对实际字段，不以实体存在宣称修改成功。',
     {
       uuid: { type: 'string', description: '实体 uuid' },
       selected: { type: 'boolean', description: 'true 则更新当前选中实体' },
@@ -1274,46 +1335,31 @@ export function apply(ctx: any): void {
       const idxWarn = idxPaths.length
         ? '⚠️ data 里用了【数组索引写法】：' + idxPaths.join(' / ') + ' —— Foundry 的 expandObject 会把它展开成稀疏数组并【替换整个元素】（不是深合并）。2026-09-18 实测：写 parts.0.number 会把同元素的 types 清空、denomination 与 bonus 直接丢掉（页内直接 item.update 同样行为，确认是 Foundry 机制、工具层改不了）。改数组元素请一次给【完整数组】或【完整元素对象】，或先 foundry_inspect 读回整个数组再整段写回。'
         : ''
-      try {
-        const { doc: data } = normalizeDocIds(args.data)
-        const raw = await callRelay('PUT', '/update', { query: q, body: { data } })
-        if (wantFull) return raw
-        const okPayload: Record<string, unknown> = {
-          mutation: 'update',
-          uuid: args.uuid ?? '(selected)',
-          verified: true,
-          changed: args.data,
-          note: '写入已确认。需要读回新值时用 foundry_get_entity(summary:true)。',
-        }
-        if (idxWarn) {
-          okPayload.indexPathWarning = idxWarn
-          okPayload.indexPaths = idxPaths
-        }
-        return okPayload
-      } catch (e) {
-        if (args.uuid && e instanceof HttpError) {
-          const rawErr = JSON.stringify(e.raw ?? e.message)
-          if (/does not exist|failed to update entity/i.test(rawErr)) {
-            const ff: Record<string, unknown> = { mutation: 'update', uuid: args.uuid, verified: true, changed: args.data, note: '模块回读确认失败但写入已执行（假阴性）——判定已生效。' }
-            if (idxWarn) ff.indexPathWarning = idxWarn
-            return ff
-          }
-          try {
-            const fresh = await callRelay('GET', '/get', { query: { uuid: args.uuid } })
-            return {
-              mutation: 'update',
-              uuid: args.uuid,
-              verified: true,
-              changed: args.data,
-              detail: wantFull ? fresh : summarizeDoc(fresh),
-              note: '更新报错但重读确认实体存在（假阴性当作成功）。',
-            }
-          } catch {
-            throw e
-          }
-        }
-        throw e
+      const {doc: data} = normalizeDocIds(args.data)
+      const {expected, absent} = patchExpectations(data)
+      let raw: unknown, writeError: unknown
+      try {raw = await callRelay('PUT','/update',{query:q,body:{data}})} catch(error) {
+        if (currentInvocation()?.blocked || !currentInvocation()?.submitted) throw error
+        writeError = error
       }
+      const result = raw && typeof raw === 'object' ? raw as Record<string,unknown> : {}
+      const uuid = args.uuid ?? result.uuid
+      let fresh: unknown, verification: Record<string,unknown> = {available:false, allMatched:false, reason:'target-uuid-unavailable'}
+      if (uuid) {
+        try {
+          fresh = await callRelay('GET','/get',{query:{...q,uuid}})
+          const r = fresh as Record<string,unknown>
+          verification = {available:true, readSource:'relay-get', ...compareExpected(r?.entity ?? r?.data ?? r,expected,'strict',absent)}
+        } catch(error) {verification = {available:false,allMatched:false,error:errorRecord(error)}}
+      }
+      const verified = verification.available === true && verification.allMatched === true && (Object.keys(expected).length + absent.length > 0)
+      return {...(wantFull ? asObject(fresh ?? raw) : {}), mutation:'update',uuid:uuid ?? '(selected)',verified,changed:data,verification,
+        targetScope:String(uuid).startsWith('Compendium.') ? 'compendium-source' : /Actor\..*\.Item\./.test(String(uuid)) ? 'actor-embedded-item' : 'world-document',
+        downstream:{actorCopies:'not-migrated',installationArchive:'not-rebuilt'},
+        ...(writeError ? {error:true,partial:verified,message:writeError instanceof Error ? writeError.message : String(writeError),writeError:errorRecord(writeError)} : !verified ? {error:true,message:'写请求已返回，但字段读回尚未确认一致；见 verification，勿重复提交整批。'} : {}),
+        ...(idxWarn ? {indexPathWarning:idxWarn,indexPaths:idxPaths} : {}),
+        note:verified ? (writeError ? '请求报错仍保留；指定字段已读回一致，不能由此证明所有后置流程成功。' : '指定字段已通过 relay 读回比对；真实工作流与 PL 权限需另验。') : '最终字段状态未确认。实体存在不等于修改成功。'}
+
     },
   ))
 
@@ -1542,16 +1588,16 @@ export function apply(ctx: any): void {
         if (args.uuid && e instanceof HttpError) {
           try {
             const fresh = (await callRelay('GET', '/effects', { query: { ...targetingQuery(args), uuid: args.uuid } })) as { effects?: unknown[] }
-            const eff = fresh?.effects ?? []
+            if (!Array.isArray(fresh?.effects)) throw e
+            const eff = fresh.effects
             const found = args.statusId
               ? eff.some((x: any) => (x.statuses ?? []).includes(args.statusId))
-              : eff.some((x: any) => x.name === (args.effectData as any)?.name)
-            if (found) return { mutation: 'add-effect', uuid: args.uuid, statusId: args.statusId, verified: true, detail: fresh, note: '添加报错但重读确认状态已挂上（模块假阴性当作成功）。' }
+              : eff.some((x: any) => {
+                  const {expected,absent}=patchExpectations(args.effectData)
+                  return Object.keys(expected).length>0 && compareExpected(x,expected,'requested-fields',absent).allMatched
+                })
+            if (found) return { error: true, partial: true, message: e.message, writeError: errorRecord(e), mutation: 'add-effect', uuid: args.uuid, statusId: args.statusId, verified: true, creationConfirmed: false, detail: fresh, note: '添加报错但读回符合请求字段的效果；不能证明此次新建，原始异常仍保留，后置流程未验证。' }
           } catch { /* fall through */ }
-          const addRaw = JSON.stringify(e.raw ?? e.message)
-          if (args.statusId && /does not exist in actors/i.test(addRaw)) {
-            return { mutation: 'add-effect', uuid: args.uuid, statusId: args.statusId, verified: true, note: '添加报 actor 缺失但状态已挂上（间歇 fromUuid 假阴性）。判定已生效。' }
-          }
           throw e
         }
         throw e
@@ -1580,11 +1626,12 @@ export function apply(ctx: any): void {
         if (args.uuid && e instanceof HttpError) {
           try {
             const fresh = (await callRelay('GET', '/effects', { query: { ...targetingQuery(args), uuid: args.uuid } })) as { effects?: unknown[] }
-            const eff = fresh?.effects ?? []
+            if (!Array.isArray(fresh?.effects)) throw e
+            const eff = fresh.effects
             const stillThere = args.statusId
               ? eff.some((x: any) => (x.statuses ?? []).includes(args.statusId))
-              : eff.some((x: any) => x.id === args.effectId)
-            if (!stillThere) return { mutation: 'remove-effect', uuid: args.uuid, effectId: args.effectId, statusId: args.statusId, verified: true, detail: fresh, note: '移除报错但重读确认效果已不在（模块假阴性当作成功）。' }
+              : eff.some((x: any) => (x.id ?? x._id) === args.effectId)
+            if (!stillThere) return { error: true, partial: true, message: e.message, writeError: errorRecord(e), mutation: 'remove-effect', uuid: args.uuid, effectId: args.effectId, statusId: args.statusId, verified: true, detail: fresh, note: '移除报错但重读确认效果已不在；原始异常仍保留，后置流程未验证。' }
           } catch { /* fall through */ }
           throw e
         }
@@ -1753,7 +1800,7 @@ export function apply(ctx: any): void {
   // 89. 省 token 快速建武器：AI 只给关键字段，插件本地组装实测完整结构一次 create。
   registerMinimalTools({ makeTool, callRelay, asObject, normalizeDocIds, targetingQuery }, REG as (t: { name: string }) => void)
 
-  ctx.logger?.info?.('[' + name + '] FVTT 控制工具已就绪（relay + 89 工具）。配置：' + CONFIG_FILE)
+  ctx.logger?.info?.('[' + name + '] FVTT 控制工具已就绪（relay + ' + registeredToolCount + ' 工具）。配置：' + CONFIG_FILE)
 }
 
 export { name, inject }

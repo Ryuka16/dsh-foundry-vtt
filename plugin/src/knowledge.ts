@@ -14,6 +14,7 @@ import { basename, join, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { noteResearch } from './research-log.js'
+import { invalidateCorpus } from './gate.js'
 
 const PAGE_SIZE = 4000
 const MAX_GREP_LINES = 40
@@ -52,7 +53,7 @@ const BUILTIN_SAMPLES_DIR = join(dirname(fileURLToPath(import.meta.url)), 'sampl
 
 /**
  * 内置原样文档库（随插件包发布）：<插件包>/lib/knowledge-manuals。
- * 内容 = 模块官方文档（29 个模块，144 篇）+ 飞书知识库原文（**已归并为一套，243 篇**）的 .md 原文（不含配图），共 387 篇。
+ * 内容 = 模块官方文档（30 个模块，170 篇）+ 飞书知识库原文（**已归并为一套，243 篇**）的 .md 原文（不含配图），共 418 篇（含 Calendaria 日历模块 5 篇）。
  * 与 knowledge-docs（提炼件）的区别：这边是原文，可 grep 到具体 API/字段的原始出处。
  * ⚠️ 2026-10-07 归并：原先「编号版 57 篇」与「Wiki 全文版 186 篇」两个目录已合成一个「飞书知识库」（243 篇），
  *    17 个 feishu-* 主题路径因此一行未改。
@@ -300,32 +301,52 @@ interface LearnedEntry {
   fix: string
 }
 
-/** 解析 learned.md：按 `## [Lxxx] 标题` 切块，取五个字段。文件不存在/格式乱都返回已解析到的部分。 */
+const LEARNED_FORMAT = '<!-- dsh-foundry-learned:v2 -->'
+const LEARNED_LABELS = ['时间', '标签', '现象', '根因', '正确做法'] as const
+
+/** Legacy files may have unindented multiline fields. New writes indent continuations, including code headings. */
 function parseLearned(text: string): LearnedEntry[] {
   const out: LearnedEntry[] = []
-  const blocks = text.split('\n## [')
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i]
-    const m = /^(L\d+)\]\s*(.*)$/.exec(b.slice(0, b.indexOf('\n') < 0 ? b.length : b.indexOf('\n')))
-    if (!m) continue
-    const nl = b.indexOf('\n')
-    const body = nl < 0 ? '' : b.slice(nl + 1)
-    const pick = (label: string): string => {
-      const mm = new RegExp('- \\*\\*' + label + '\\*\\*: ?([^\\n]*)').exec(body)
-      return mm ? mm[1].trim() : ''
-    }
+  const modern = text.split(/\r?\n/).includes(LEARNED_FORMAT)
+  let entry: { id: string; title: string; values: Map<string, string[]> } | undefined
+  let field: string | undefined
+  let fence: { char: string; length: number } | undefined
+  const flush = () => {
+    if (!entry) return
+    const pick = (label: string) => (entry!.values.get(label) ?? []).join('\n').trimEnd()
     out.push({
-      id: m[1],
-      title: m[2].trim(),
+      id: entry.id,
+      title: entry.title,
       time: pick('时间'),
-      tags: pick('标签')
-        .split(/[,，\s]+/)
-        .filter(Boolean),
+      tags: pick('标签').split(/[,，\s]+/).filter(Boolean),
       symptom: pick('现象'),
       cause: pick('根因'),
       fix: pick('正确做法'),
     })
   }
+  for (const raw of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    let line = modern && raw.startsWith('    ') ? raw.slice(4) : raw
+    const heading = (modern || !fence) && /^## \[(L\d+)\]\s*(.*)$/.exec(raw)
+    if (heading) {
+      flush()
+      entry = { id: heading[1], title: heading[2].trim(), values: new Map() }
+      field = undefined
+      continue
+    }
+    if (!entry) continue
+    const label = (modern || !fence) && /^- \*\*(时间|标签|现象|根因|正确做法)\*\*: ?(.*)$/.exec(raw)
+    if (label) {
+      field = label[1]
+      line = label[2]
+      entry.values.set(field, [line])
+    } else if (field) entry.values.get(field)!.push(line)
+    const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line)
+    if (marker) {
+      if (!fence) fence = { char: marker[1][0], length: marker[1].length }
+      else if (marker[1][0] === fence.char && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined
+    }
+  }
+  flush()
   return out
 }
 
@@ -333,6 +354,7 @@ function parseLearned(text: string): LearnedEntry[] {
 function renderLearned(entries: LearnedEntry[]): string {
   const parts: string[] = [
     '# 实战坑表（AI 自己记的）',
+    LEARNED_FORMAT,
     '',
     '> 由 foundry_learn 工具维护：动手时踩到的坑 + **验证过的**正确解法。',
     '> 下一个 AI 开局读 foundry_knowledge{topic:"learned"} 就能拿到，同一个坑不踩第二次。',
@@ -340,11 +362,13 @@ function renderLearned(entries: LearnedEntry[]): string {
   ]
   for (const e of entries) {
     parts.push('## [' + e.id + '] ' + e.title)
-    parts.push('- **时间**: ' + e.time)
-    if (e.tags.length) parts.push('- **标签**: ' + e.tags.join(', '))
-    parts.push('- **现象**: ' + e.symptom)
-    parts.push('- **根因**: ' + e.cause)
-    parts.push('- **正确做法**: ' + e.fix)
+    const values = [e.time, e.tags.join(', '), e.symptom, e.cause, e.fix]
+    for (let i = 0; i < LEARNED_LABELS.length; i++) {
+      if (i === 1 && !e.tags.length) continue
+      const [first, ...rest] = values[i].split(/\r?\n/)
+      parts.push('- **' + LEARNED_LABELS[i] + '**: ' + first)
+      parts.push(...rest.map((line) => '    ' + line))
+    }
     parts.push('')
   }
   return parts.join('\n')
@@ -362,6 +386,7 @@ async function readLearned(): Promise<LearnedEntry[]> {
 async function writeLearned(entries: LearnedEntry[]): Promise<void> {
   await mkdir(LEARNED_DIR, { recursive: true })
   await writeFile(LEARNED_FILE, renderLearned(entries), 'utf8')
+  invalidateCorpus()
 }
 
 /** 本地日期 yyyy-mm-dd（不用 toISOString，那是 UTC，东八区会差一天）。 */
@@ -398,10 +423,11 @@ export function registerKnowledgeTools(
   const tool: { name: string } & Record<string, unknown> = {
     name: 'foundry_knowledge',
     description:
-      '按需读 FVTT 技术知识。七级：① 内置知识主题（随插件发布，任何环境可用，优先）：' + builtinTopics.join('/') + '；② 原样文档库（topic:"manuals"，随插件发布，任何环境可用）：29 个模块的官方文档（144 篇）+ 飞书知识库原文（243 篇，已归并为一套，含总目录/函数签名/属性键值/激活条件/ATL语法等编号篇），共 387 篇——查模块 API/字段/函数签名的原始出处来这里，别猜；③ 资料库主题（topic 见下，**已随插件发布内置副本，任何环境可用**；本机 knowledgeDir 有更新版本时自动优先用它）：数据字典/怪物规格/自动化指北/宏汇编/midi 指南/CPR 宇宙/坑书/方法论等；④ topic:"local" = 内置资料库全索引（列全部文件路径，其余文件用 topic:"local", file:"<路径>" 读）；⑤ 样本库（topic:"samples"，世界导出的真实配置实体 JSON——建物品/怪/自动化前先来这找同类真实样本，照抄结构改数值，一次过）；⑥ ★★ topic:"all" + query = 【全库关键词检索】：跨全部内置知识库（主题文档 + 资料库 + 模块文档 + 飞书原文）搜一个词，返回一串「■ 文件路径 + L行号 + 该行原文」，**不知道要看哪一篇时就用它** —— 这是「直接问资料库」的入口，别硬猜、别凭记忆。；⑦ topic:"learned" = 【实战坑表】—— AI 自己记的坑与验证过的解法（由 foundry_learn 写入，存本机，跨会话跨世界累积）。**动手前顺手看一眼**，能避开已经踩过的坑；自己踩到新坑、确认解法之后用 foundry_learn 补一条，下一个 AI 就省一次。**碰到 foundry_reference 内置模板没覆盖的深层问题（复杂 flags/宏/陷阱/光环/图标路径）先查这里，0 实例的键名禁用。** 用法：① topic:"manuals"/"samples"/"local" 不带 file 参数 = 列出索引；② 带 file 参数（索引里的路径）= 读原文（大文件先传 query 关键词 grep 定位，再传 offset 翻页，每页 ' + PAGE_SIZE + ' 字符）；③ 资料库/内置主题同理：大文件先 query 定位再 offset 读原文。',
+      '按需读 FVTT 技术知识。七级：① 内置知识主题（随插件发布，任何环境可用，优先）：' + builtinTopics.join('/') + '；② 原样文档库（topic:"manuals"，随插件发布，任何环境可用）：模块官方文档与飞书知识库原文（实际篇数由索引计算）——查模块 API/字段/函数签名的原始出处来这里，别猜；③ 资料库主题（topic 见下，**已随插件发布内置副本，任何环境可用**；本机 knowledgeDir 有更新版本时自动优先用它）：数据字典/怪物规格/自动化指北/宏汇编/midi 指南/CPR 宇宙/坑书/方法论等；④ topic:"local" = 内置资料库全索引（列全部文件路径，其余文件用 topic:"local", file:"<路径>" 读）；⑤ 样本库（topic:"samples"，世界导出的真实配置实体 JSON——建物品/怪/自动化前先来这找同类真实样本，照抄结构改数值，一次过）；⑥ ★★ topic:"all" + query = 【全库关键词检索】：跨全部内置知识库（主题文档 + 资料库 + 模块文档 + 飞书原文）搜一个词，返回一串「■ 文件路径 + L行号 + 该行原文」，**不知道要看哪一篇时就用它** —— 这是「直接问资料库」的入口，别硬猜、别凭记忆。；⑦ topic:"learned" = 【实战坑表】—— AI 自己记的坑与验证过的解法（由 foundry_learn 写入，存本机，跨会话跨世界累积）。**动手前顺手看一眼**，能避开已经踩过的坑；自己踩到新坑、确认解法之后用 foundry_learn 补一条，下一个 AI 就省一次。**碰到 foundry_reference 内置模板没覆盖的深层问题（复杂 flags/宏/陷阱/光环/图标路径）先查这里，0 实例的键名禁用。** 用法：① topic:"manuals"/"samples"/"local" 不带 file 参数 = 列出索引；② 带 file 参数（索引里的路径）= 读原文（大文件先传 query 关键词 grep 定位，再传 offset 翻页，每页 ' + PAGE_SIZE + ' 字符）；③ 资料库/内置主题同理：大文件先 query 定位再 offset 读原文。',
     parameters: {
       type: 'object',
       properties: {
+        mode: {type:'string',enum:['index','search','read'],description:'可选显式模式。省略时：file+query=文件检索；query=范围检索；file=阅读；否则索引。offset 在检索时是命中序号，在阅读时是字符位置。'},
         topic: { type: 'string', description: '知识主题。内置：' + builtinTopics.join(' / ') + '；原样文档库："manuals"（模块官方文档 + 飞书知识库原文）；资料库（随包发布内置副本，本机有则优先）：' + topics.join(' / ') + '；"local"（内置资料库全索引，列全部文件路径）；样本库："samples"（世界导出的真实配置实体，抄改首选）；"learned"（实战坑表：AI 自己记的坑与正确解法，跨会话累积）' },
         file: { type: 'string', description: '可选：文档/样本路径（topic 为 "manuals" / "samples" / "local" 时用，传对应索引里列出的完整路径）' },
         query: { type: 'string', description: '按行搜索关键词（如 "OverTime"/"建卡"/"光环"），返回匹配行（含行号，最多 40 行/文件）。★ 两种用法：① 带 file 时 = 在该文件内 grep（大文件先 query 定位再 offset 读原文）；② **不带 file 时 = 在范围内全库检索** —— topic:"all" 跨全部知识库、topic:"local" 只搜资料库。不知道看哪一篇时用第 ② 种。' },
@@ -422,6 +448,10 @@ export function registerKnowledgeTools(
     },
     async execute(args: Record<string, unknown>) {
       const topic = String(args.topic)
+      if (args.mode === 'read' && !args.file && ['manuals','local','samples','docs','configured'].includes(topic)) return {error:'read 模式需要 file',topic}
+      if (args.mode === 'search' && !String(args.query??'').trim()) return {error:'search 模式需要 query',topic}
+      if (args.mode === 'index' && args.query) return {topic,effectiveMode:'index',ignoredParameters:['query'],error:'index 模式与 query 冲突；请去掉 query 列索引，或改 mode:"search"',suggestedCall:{topic,mode:'search',query:args.query}}
+      if (args.mode === 'read' && args.query) return {topic,error:'read 模式不接受 query；改 search 检索或去掉 query 阅读'}
       noteResearch('kb:' + topic)
 
       // 实战坑表：AI 自己记的（foundry_learn 写入，存本机 ~/.dsh/dsh-foundry-vtt/learned.md）
@@ -446,12 +476,13 @@ export function registerKnowledgeTools(
             (e.id + ' ' + e.title + ' ' + e.tags.join(' ') + ' ' + e.symptom + ' ' + e.cause + ' ' + e.fix).toLowerCase().includes(low)
           )
           const MAX_HITS = 8
-          const shown = hit.slice(0, MAX_HITS)
+          const offset=Math.max(0,Math.floor(Number(args.offset)||0)), shown = hit.slice(offset, offset+MAX_HITS)
           return {
             topic,
             query: q,
             total: entries.length,
-            matched: hit.length,
+            matched: hit.length, effectiveMode:"search", offset, shown:shown.length, nextOffset:Math.min(hit.length,offset+shown.length),hasMore:offset+shown.length<hit.length,
+            nextCall:offset+shown.length<hit.length?{topic,query:q,offset:offset+shown.length}:null,
             content: hit.length
               ? renderLearned(shown) +
                 (hit.length > MAX_HITS
@@ -463,7 +494,8 @@ export function registerKnowledgeTools(
         // ⚠️ 不传 query 时【只给索引】（每条一行）—— 全文可能有几十 KB，一次吐出来会被截断、白烧 token
         // 两道闸：最多列最近 IDX_MAX 条、tags 最多 4 个、标题最多 60 字（坑表会越攒越长，不能线性膨胀）
         const IDX_MAX = 100
-        const recent = entries.length > IDX_MAX ? entries.slice(-IDX_MAX) : entries
+        const offset=Math.max(0,Math.floor(Number(args.offset)||0))
+        const recent = entries.slice(Math.max(0,entries.length-offset-IDX_MAX),Math.max(0,entries.length-offset))
         const idx = recent.map((e) => {
           const tags = e.tags.length ? '  [' + e.tags.slice(0, 4).join(',') + ']' : ''
           const title = e.title.length > 60 ? e.title.slice(0, 60) + '…' : e.title
@@ -477,7 +509,7 @@ export function registerKnowledgeTools(
         return {
           topic,
           total: entries.length,
-          shown: recent.length,
+          shown: recent.length, effectiveMode:"index",offset,hasMore:offset+recent.length<entries.length,nextOffset:Math.min(entries.length,offset+recent.length),nextCall:offset+recent.length<entries.length?{topic,offset:offset+recent.length}:null,
           content:
             '【实战坑表 · ' + entries.length + ' 条】本机累积（' + LEARNED_FILE + '）\n\n' +
             idx.join('\n') +
@@ -510,6 +542,12 @@ export function registerKnowledgeTools(
         }
         const fileName = args.file === undefined ? '' : String(args.file)
         const groupArg = args.group === undefined ? '' : String(args.group).trim()
+        if (!fileName && String(args.query??'').trim()) {
+          const query=String(args.query).trim(),offset=Math.max(0,Math.floor(Number(args.offset)||0))
+          const res=await searchTree(BUILTIN_MANUALS_DIR,query,offset,groupArg)
+          return {topic,effectiveMode:'search',scope:topic,query,offset,matched:res.total,shown:res.hits.length,scannedFiles:res.scanned,hasMore:res.hasMore,truncated:res.truncated,nextOffset:res.nextOffset,
+            hits:res.hits.map(h=>({...h,read:{topic,file:h.file,query}})),nextCall:res.hasMore?{topic,query,group:groupArg,offset:res.nextOffset}:null,content:formatSearchResult(query,'manuals',res)}
+        }
         if (!fileName) {
           let files: Array<{ rel: string; size: number }>
           try {
@@ -600,6 +638,7 @@ export function registerKnowledgeTools(
           roots.push({ root: localRoot, label: '本机扩展' })
         }
         const fileName = args.file === undefined ? '' : String(args.file)
+        if(!fileName && String(args.query??'').trim())return {topic,effectiveMode:'index',error:'样本库范围搜索尚不支持；请先列索引选 file，再传 query 检索文件。query 未执行。',ignoredParameters:['query'],suggestedCall:{topic:'samples'}}
         if (!fileName) {
           // 无 file：列分类树索引。
           const parts: string[] = []
@@ -668,62 +707,48 @@ export function registerKnowledgeTools(
       // 这时它既列不出索引（太多）也没法 grep（grep 要求先给 file），就卡死了。
       // 这个入口就是为那一刻准备的：给一个词，还它一串「文件 + 行号」。
       if (topic === 'all' || topic === 'search') {
-        const q = args.query === undefined ? '' : String(args.query).trim()
-        if (!q) {
-          return {
-            topic,
-            error: 'topic:"all" 是【全库关键词检索】，必须带 query（例如 query:"建卡"、"OverTime"、"批量"）。' +
-              '只想列索引就用 topic:"local"；想读某一篇就用 topic + file:"<路径>"。',
-          }
+        const query=String(args.query??'').trim()
+        if(!query)return {topic,error:'全库检索需要 query；列索引用 topic:"local"'}
+        const offset=Math.max(0,Math.floor(Number(args.offset)||0)),roots=[{topic:'docs',dir:BUILTIN_KB_DIR},{topic:'local',dir:BUILTIN_LOCAL_DIR},{topic:'manuals',dir:BUILTIN_MANUALS_DIR}]
+        const hits:Array<SearchHit & {read:Record<string,unknown>}>=[]
+        let total=0,scanned=0,skipped=0
+        for(const root of roots){
+          if(!existsSync(root.dir))continue
+          const res=await searchTree(root.dir,query,Math.max(0,offset-total))
+          scanned+=res.scanned;skipped+=res.skipped;total+=res.total
+          for(const h of res.hits)if(hits.length<SEARCH_MAX_HITS)hits.push({...h,read:{topic:root.topic,file:h.file,query}})
         }
-        const roots: Array<{ name: string; dir: string }> = [
-          { name: '内置主题文档（结构模板/图标地图/部署排障）', dir: BUILTIN_KB_DIR },
-          { name: '内置资料库（血的教训/审查记录/提示词库/自动化指北/数据字典）', dir: BUILTIN_LOCAL_DIR },
-          { name: '模块文档与飞书原文（29 个模块 + 飞书知识库）', dir: BUILTIN_MANUALS_DIR },
-        ]
-        const parts: string[] = []
-        let scannedTotal = 0
-        let hitTotal = 0
-        for (const r of roots) {
-          if (!existsSync(r.dir)) continue
-          const res = await searchTree(r.dir, q)
-          scannedTotal += res.scanned
-          hitTotal += res.hits.length
-          if (res.hits.length) parts.push(formatSearchResult(q, r.name, res))
-        }
-        if (!parts.length) {
-          return {
-            topic, query: q, scannedFiles: scannedTotal, matched: 0,
-            content: '【全库检索】跨全部内置知识库（扫了 ' + scannedTotal + ' 个文件）搜「' + q + '」无匹配。\n' +
-              '① 换关键词或换词根（中文、英文各试一次）；② 用 topic:"local" 列索引人工找；' +
-              '③ 先 foundry_howto{task:"<你的任务>"} 看有没有现成流程；④ 再没有就说实话缺什么，别编。',
-          }
-        }
-        return { topic, query: q, scannedFiles: scannedTotal, matched: hitTotal, content: parts.join('\n\n') }
+        const nextOffset=Math.min(total,offset+hits.length),hasMore=nextOffset<total
+        return {topic,effectiveMode:'search',scope:'all',query,offset,matched:total,shown:hits.length,scannedFiles:scanned,skipped,hasMore,truncated:hasMore||skipped>0,nextOffset,hits,
+          nextCall:hasMore?{topic,query,offset:nextOffset}:null,content:hits.map(h=>'■ '+h.read.topic+'/'+h.file+' L'+h.line+': '+h.text).join('\n') || '无匹配'}
       }
 
       // 内置资料库总索引：topic="local"（随包发布的脱敏资料库副本，任何环境可用）
-      if (topic === 'local') {
-        if (!existsSync(BUILTIN_LOCAL_DIR)) {
-          return { topic, error: '内置资料库副本不存在：' + BUILTIN_LOCAL_DIR + '（插件包不完整，请重装插件）' }
+      if (topic === 'local' || topic === 'docs' || topic === 'configured') {
+        const libraryRoot = topic === 'docs' ? BUILTIN_KB_DIR : topic === 'configured' ? getKnowledgeDir() : BUILTIN_LOCAL_DIR
+        const libraryLabel = topic === 'docs' ? '内置主题文档' : topic === 'configured' ? '配置资料库' : '内置资料库'
+        if (!libraryRoot || !existsSync(libraryRoot)) {
+          return { topic, error: libraryLabel + '目录不存在；先确认插件资料或 knowledgeDir 配置。' }
         }
         const fileName = args.file === undefined ? '' : String(args.file)
         // ★ 不带 file 却有 query ⇒ 在资料库范围内全库检索，而不是傻傻只列索引。
         // 这修掉了「文档在包里但 AI 读不到」的技术根因：以前不带 file 时 query 会被直接忽略。
         if (!fileName && args.query !== undefined && String(args.query).trim()) {
           const q = String(args.query).trim()
-          const res = await searchTree(BUILTIN_LOCAL_DIR, q)
+          const res = await searchTree(libraryRoot, q, Math.max(0,Math.floor(Number(args.offset)||0)))
           return {
-            topic, query: q, scope: '内置资料库', scannedFiles: res.scanned, matched: res.hits.length,
-            content: formatSearchResult(q, '内置资料库', res),
+            topic, query: q, effectiveMode:'search', scope: libraryLabel, scannedFiles: res.scanned, matched: res.total,
+            offset:Math.max(0,Math.floor(Number(args.offset)||0)),shown:res.hits.length,nextOffset:res.nextOffset,hasMore:res.hasMore,truncated:res.truncated,
+            hits:res.hits.map(h=>({...h,read:{topic,file:h.file,query:q}})),nextCall:res.hasMore?{topic,query:q,offset:res.nextOffset}:null,
+            content: formatSearchResult(q, libraryLabel, res),
           }
         }
         if (fileName) {
-          const rootResolved = resolve(BUILTIN_LOCAL_DIR)
-          const target = resolve(join(BUILTIN_LOCAL_DIR, fileName))
+          const rootResolved = resolve(libraryRoot)
+          const target = resolve(join(libraryRoot, fileName))
           const inside = target.startsWith(rootResolved + '\\') || target.startsWith(rootResolved + '/')
           if (!inside || !existsSync(target)) {
-            return { topic, file: fileName, error: '资料未找到：「' + fileName + '」。file 请用 topic:"local" 索引里列出的相对路径。' }
+            return { topic, file: fileName, error: '资料未找到：「' + fileName + '」。file 请用 topic:"' + topic + '" 索引里列出的相对路径。' }
           }
           let text: string
           try {
@@ -731,11 +756,11 @@ export function registerKnowledgeTools(
           } catch (e) {
             return { topic, file: fileName, error: '资料读取失败：' + (e instanceof Error ? e.message : String(e)) }
           }
-          return servePage(args, topic, fileName, '内置资料库原文（随插件发布，已脱敏）', text)
+          return servePage(args, topic, fileName, libraryLabel + '原文', text)
         }
         let files: Array<{ rel: string; size: number }>
         try {
-          files = (await walkTree(BUILTIN_LOCAL_DIR)).sort((a, b) => a.rel.localeCompare(b.rel))
+          files = (await walkTree(libraryRoot)).sort((a, b) => a.rel.localeCompare(b.rel))
         } catch (e) {
           return { topic, error: '内置资料库读取失败：' + (e instanceof Error ? e.message : String(e)) }
         }
@@ -756,9 +781,9 @@ export function registerKnowledgeTools(
           topic,
           total: files.length,
           content:
-            '【内置资料库索引】共 ' + files.length + ' 个文件（随插件发布，任何环境可用；已脱敏）：\n' +
+            '【' + libraryLabel + '索引】共 ' + files.length + ' 个文件：\n' +
             lines.join('\n') +
-            '\n\n用法：① 有专用主题的直接用主题名读 —— data-dict（数据字典）/monster-spec（怪物规格）/auto-guide（自动化指北）/macro-compendium（宏汇编）/dnd5e-quickref（5.3.3 官方写法）/midi-guide/cpr-universe/cpr-mapping/pitfalls（坑书）/methodology（方法论）/iron-rules/world-macros/世界脚本相关等；② 其余文件用 topic:"local", file:"<上面的相对路径>" 读；③ 大文件先加 query 关键词 grep 定位，再 offset 翻页。\n**做自动化、写宏、查模块机制前先来这里找对应资料，别凭记忆。**',
+            '\n\n用法：foundry_knowledge{topic:"' + topic + '", file:"<上面的相对路径>"} 读原文；大文件先加 query 关键词 grep 定位，再 offset 翻页。',
         }
       }
 
@@ -813,12 +838,22 @@ export function registerKnowledgeTools(
       '记什么：现象（报错原文 / 数值没变 / 卡面不对）+ 根因（查证过的机制）+ 正确做法（能 work 的具体写法或命令）+ 标签。' +
       '写在哪：本机 ~/.dsh/dsh-foundry-vtt/learned.md —— 不进 git、不污染别人的包、换世界也不丢。' +
       '用法：action:"add"（默认）新增 / "list" 看全部 / "update" 按 id 改 / "remove" 按 id 删。' +
+      '**kind:"recipe" 记的是相反的东西 —— 这次是怎么做成的**（成功的配方，不是坑）。' +
+      '历史教训：过去的坑表 282 条几乎全是失败，成功的经验全蒸发了，于是下个 AI 只知道「什么不能用」，不知道「什么能用」。' +
+      '交付成功、用户没有再返工的时候，用 kind:"recipe" 记一条：任务 → 关键步骤 → 踩过的分支 → 验证方法。' +
       '读回来：foundry_knowledge{topic:"learned"}（可用 query 关键词筛）。' +
       '找不到参考、自己试出来的东西，更应该记 —— 那正是别人会重复踩的坑。',
     parameters: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['add', 'list', 'update', 'remove'], description: '默认 add。' },
+        kind: {
+          type: 'string',
+          enum: ['pitfall', 'recipe'],
+          description:
+            '记录类型：pitfall（默认）= 踩过的坑；recipe = **成功配方**（这次是怎么做成的，下次照着抄）。' +
+            'recipe 时 symptom 字段写「适用场景」，cause 写「关键步骤」，fix 写「验证方法」。',
+        },
         id: { type: 'string', description: 'update / remove 时必填，形如 "L003"。' },
         title: { type: 'string', description: '一句话说清是什么坑（如「光环改了效果不生效」）。' },
         symptom: { type: 'string', description: '现象：你看到什么（报错原文 / 数值没变 / 卡面不对）。' },
@@ -855,6 +890,9 @@ export function registerKnowledgeTools(
     },
     async execute(args: Record<string, unknown>) {
       const action = String(args.action ?? 'add').toLowerCase()
+      if (!['add', 'list', 'update', 'remove'].includes(action)) {
+        return { error: 'action 只支持 add/list/update/remove；记录成功配方请传 action:"add", kind:"recipe"。' }
+      }
       const entries = await readLearned()
 
       if (action === 'list') {
@@ -903,15 +941,17 @@ export function registerKnowledgeTools(
       }
 
       // add（默认）
-      const title = String(args.title ?? '').trim()
-      if (!title) {
+      const kind = String(args.kind ?? 'pitfall').toLowerCase() === 'recipe' ? 'recipe' : 'pitfall'
+      const rawTitle = String(args.title ?? '').trim()
+      if (!rawTitle) {
         return {
           action,
           error:
-            'add 需要 title（一句话说清是什么坑）。当前有 ' + entries.length + ' 条。' +
+            'add 需要 title（一句话说清' + (kind === 'recipe' ? '这是什么配方' : '是什么坑') + '）。当前有 ' + entries.length + ' 条。' +
             '建议一并给 symptom / cause / fix —— 只记标题的话下次还是不知道怎么办。',
         }
       }
+      const title = kind === 'recipe' ? '【配方】' + rawTitle : rawTitle
       const nums = entries.map((e) => parseInt(e.id.slice(1), 10)).filter((n) => Number.isFinite(n))
       const next = 'L' + String((nums.length ? Math.max(...nums) : 0) + 1).padStart(3, '0')
       const entry: LearnedEntry = {
@@ -998,7 +1038,10 @@ export function registerKnowledgeTools(
           matched: false,
           availableTasks: allTitles,
           hint:
-            '\n换更口语的说法再试一次；或列全索引 foundry_knowledge{topic:"local"}（不带 file）；' +
+            '\n★ **改用它：foundry_start_task{task:"<你要做的事>"}** —— 任务手册命中不了的时候，它会按关键词磁盘直扫' +
+            ' knowledge-local + 飞书 + 模块文档 + 坑表，把「文件 + 行号 + 原文」贴出来（语义检索召回不全，别指望它），' +
+            '并且顺便开闸（写操作必须先过它）。\n' +
+            '也可以：换更口语的说法再试一次；或列全索引 foundry_knowledge{topic:"local"}（不带 file）；' +
             '或直接读总典的「〇 · 只读十条」：foundry_knowledge{topic:"local", file:"血的教训/FVTT踩坑总典-血泪教训合集.md"}',
         }
       }
@@ -1177,6 +1220,7 @@ export function registerKnowledgeTools(
       }
     },
   }
+  tool.description = String(tool.description) + ' 任务检索返回的 topic:"docs" + file 可读内置主题原文；topic:"configured" + file 可读当前 knowledgeDir 内原文。两者也支持 query 和 offset，路径始终限定在各自资料库目录内。'
   REG(tool)
   REG(learnTool)
   REG(iconTool)
@@ -1208,22 +1252,13 @@ async function walkTree(dir: string, prefix = ''): Promise<Array<{ rel: string; 
 async function servePage(args: Record<string, unknown>, topic: string, fileName: string, desc: string, text: string) {
   const query = args.query === undefined ? '' : String(args.query)
   if (query) {
-    const lines = text.split(/\r?\n/)
-    const hits: string[] = []
-    for (let i = 0; i < lines.length && hits.length < MAX_GREP_LINES; i++) {
-      const line = lines[i]
-      if (line.toLowerCase().includes(query.toLowerCase())) {
-        hits.push('L' + (i + 1) + ': ' + line.slice(0, MAX_LINE_CHARS))
-      }
-    }
-    if (hits.length === 0) {
-      return { topic, file: fileName, query, totalChars: text.length, matched: 0, content: '「' + query + '」无匹配行。换关键词，或传 offset 读全文（文件 ' + text.length + ' 字符）。' }
-    }
-    const truncated = hits.length >= MAX_GREP_LINES ? '\n（已达 ' + MAX_GREP_LINES + ' 行上限，可能还有更多匹配；可换更精确关键词）' : ''
-    return {
-      topic, file: fileName, query, matched: hits.length, totalChars: text.length,
-      content: '【' + desc + '】\n文件：' + fileName + '\n匹配「' + query + '」' + hits.length + ' 行：\n' + hits.join('\n') + truncated,
-    }
+    const lines=text.split(/\r?\n/),matches=lines.map((text,i)=>({line:i+1,text})).filter(h=>h.text.toLowerCase().includes(query.toLowerCase()))
+    const offset=Math.max(0,Math.floor(Number(args.offset)||0)),hits=matches.slice(offset,offset+MAX_GREP_LINES)
+    const nextOffset=Math.min(matches.length,offset+hits.length),hasMore=nextOffset<matches.length
+    return {topic,file:fileName,query,effectiveMode:'search',scope:'file',offset,matched:matches.length,shown:hits.length,nextOffset,hasMore,truncated:hasMore,
+      totalChars:text.length,hits: hits.map(h=>({...h,text:h.text.slice(0,MAX_LINE_CHARS),lineTruncated:h.text.length>MAX_LINE_CHARS})),
+      nextCall:hasMore?{topic,file:fileName,query,offset:nextOffset}:null,
+      content:'【'+desc+'】\n文件：'+fileName+'\n'+hits.map(h=>'L'+h.line+': '+h.text.slice(0,MAX_LINE_CHARS)).join('\n')}
   }
 
   const offset = Math.max(0, Math.floor(Number(args.offset) || 0))
@@ -1234,6 +1269,8 @@ async function servePage(args: Record<string, unknown>, topic: string, fileName:
     topic,
     file: fileName,
     desc,
+    effectiveMode:'read', scope:'file',
+    nextCall:hasMore?{topic,file:fileName,offset:nextOffset}:null,
     totalChars: text.length,
     offset,
     nextOffset,
@@ -1260,35 +1297,23 @@ interface SearchHit { file: string; line: number; text: string }
  * 不知道看哪一篇的时候就查不了，这正是「文档在包里但 AI 读不到」的技术原因。
  * 这是「直接问资料库」的兜底入口。
  */
-async function searchTree(root: string, query: string): Promise<{ scanned: number; hits: SearchHit[]; truncated: boolean }> {
-  const q = query.toLowerCase()
-  let files: Array<{ rel: string; size: number }>
-  try {
-    files = (await walkTree(root)).sort((a, b) => a.rel.localeCompare(b.rel))
-  } catch {
-    return { scanned: 0, hits: [], truncated: false }
-  }
-  const hits: SearchHit[] = []
-  let scanned = 0
-  let truncated = false
-  for (const f of files) {
-    if (scanned >= SEARCH_MAX_FILES) { truncated = true; break }
-    if (!SEARCHABLE_EXT.test(f.rel)) continue
-    if (f.size > 3_000_000) continue
+async function searchTree(root: string, query: string, offset = 0, group = '') {
+  const q=query.toLowerCase(), files=(await walkTree(root)).sort((a,b)=>a.rel.localeCompare(b.rel)),hits:SearchHit[]=[]
+  let scanned=0,total=0,skipped=0
+  for(const file of files){
+    if(!SEARCHABLE_EXT.test(file.rel) || group && !file.rel.toLowerCase().includes(group.toLowerCase()))continue
+    if(file.size>3_000_000 || scanned>=SEARCH_MAX_FILES){skipped++;continue}
     scanned++
-    let text: string
-    try { text = (await readFile(join(root, f.rel), 'utf8')).replace(/^\uFEFF/, '') } catch { continue }
-    const lines = text.split(/\r?\n/)
-    let n = 0
-    for (let i = 0; i < lines.length; i++) {
-      if (!lines[i].toLowerCase().includes(q)) continue
-      hits.push({ file: f.rel, line: i + 1, text: lines[i].trim().slice(0, MAX_LINE_CHARS) })
-      n++
-      if (n >= SEARCH_PER_FILE || hits.length >= SEARCH_MAX_HITS) break
+    let text:string
+    try{text=await readFile(join(root,file.rel),'utf8')}catch{skipped++;continue}
+    const lines=text.split(/\r?\n/)
+    for(let i=0;i<lines.length;i++)if(lines[i].toLowerCase().includes(q)){
+      if(total>=offset && hits.length<SEARCH_MAX_HITS)hits.push({file:file.rel,line:i+1,text:lines[i].trim().slice(0,MAX_LINE_CHARS)})
+      total++
     }
-    if (hits.length >= SEARCH_MAX_HITS) { truncated = true; break }
   }
-  return { scanned, hits, truncated }
+  const nextOffset=Math.min(total,offset+hits.length),hasMore=nextOffset<total
+  return {scanned,hits,total,skipped,nextOffset,hasMore,truncated:hasMore||skipped>0}
 }
 
 /** 把全库检索结果按文件分组排版 —— 每行都给 文件 + 行号，便于下一步精读。 */

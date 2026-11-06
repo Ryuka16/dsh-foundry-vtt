@@ -13,6 +13,10 @@
  * - /scene/image /scene/image/raw /sheet：返回图片二进制，插件 fetch 走 JSON 解析会炸，暂不包。
  * - /download：默认二进制流，同上。
  */
+import { currentInvocation } from './execution-context.js';
+import { createHash, randomBytes } from 'node:crypto';
+import { startJobScript, readJobScript } from './browser-jobs.js';
+import { PROBE_SCRIPT } from './diagnostic-probe.js';
 /**
  * relay 端的 forbidden-patterns 黑名单 —— 逐条抄自 relay 源码
  * `go-relay/internal/handler/helpers/validation.go:7-32` 的 `forbiddenPatterns`（共 24 条）。
@@ -211,10 +215,10 @@ export function registerExtraTools(h, reg) {
         '  · 推荐：脚本末尾统一 return JSON.stringify({...})。\n' +
         '★ **黑名单的替代写法（被拦了照这个改）**：eval( / Function( → 动态执行，世界内无替代品，改设计；atob( / btoa( → **世界内既无 Buffer 也无 atob，base64 方案整体放弃**（世界内【宏面板】不受此限，是另一回事）；crypto. → 连 crypto.randomUUID 也禁 ⇒ 用 foundry.utils.randomID()；globalThis → 用 game / window / canvas；game.settings.set → 脚本内只读设置。\n' +
         '⚠️ **超时 ≠ 没执行**（实测两次 408 的调用都完整落库了）—— 先用 foundry_search / foundry_get_entity 回读看数据在不在，别直接改参数重跑（会造重复）。批量时逐条 await item.update() 会拖死 relay ⇒ 分批喂给世界内循环。\n' +
-        '**报错排查**：若返回 `Error executing script: <某处的> is not a function` 之类 —— 多半是假设了字段类型（实测踩过 `(p.types || []).join is not a function`，因为 types 是对象不是数组）。先在脚本里 `return { 探到的值: typeof 某字段, 样例: 某字段 }` 探一次真实形状，再写正式逻辑；不要在类型不明时直接 .join()/.map()。', { script: { type: 'string', description: '要执行的 JavaScript 代码（会先过 24 条 forbidden-patterns 预检，命中则不提交并回报行号）' } }, [], async (args) => {
+        '**报错排查**：若返回 `Error executing script: <某处的> is not a function` 之类 —— 多半是假设了字段类型（实测踩过 `(p.types || []).join is not a function`，因为 types 是对象不是数组）。先在脚本里 `return { 探到的值: typeof 某字段, 样例: 某字段 }` 探一次真实形状，再写正式逻辑；不要在类型不明时直接 .join()/.map()。', { script: { type: 'string', description: '要执行的 JavaScript 代码，先经过原有全文预检。background=true 时可用 mcpTask.report("waitingForUser", detail) 报告人工等待；mcpTask.checkpoint() 协作取消。' }, clientId: { type: 'string' }, background: { type: 'boolean' }, jobId: { type: 'string', description: '可选稳定任务 ID（字母数字短横线下划线，最多80字）。同一浏览器中相同 ID/脚本不重复启动；页面刷新后不保证幂等。' } }, ['script'], async (args) => {
         const script = typeof args.script === 'string' ? args.script : '';
         if (!script.trim())
-            return { error: 'script 为空' };
+            return { error: true, code: 'INVALID_ARGUMENT', submitted: false, message: 'script 不能为空白' };
         const hits = scanForbidden(script);
         if (hits.length) {
             return {
@@ -227,8 +231,12 @@ export function registerExtraTools(h, reg) {
                 scriptLines: script.split('\n').length,
             };
         }
+        const jobId = args.background ? String(args.jobId ?? randomBytes(16).toString('hex')) : undefined;
+        if (jobId && !/^[a-zA-Z0-9_-]{1,80}$/.test(jobId))
+            return { error: true, message: 'jobId 只接受 1–80 位字母、数字、短横线和下划线', submitted: false };
         try {
-            return h.asObject(await h.callRelay('POST', '/execute-js', { body: { script } }));
+            const submittedScript = jobId ? startJobScript(script, jobId, createHash('sha256').update(script).digest('hex')) : script;
+            return { ...h.asObject(await h.callRelay('POST', '/execute-js', { query: h.targetingQuery(args), body: { script: submittedScript } })), ...(jobId ? { jobId, jobHandle: { jobId, clientId: currentInvocation()?.target?.clientId, worldId: currentInvocation()?.target?.worldId } } : {}) };
         }
         catch (e) {
             // 2026-09-14 第三方复检提的最后一条：execute_js 报错既无行号也无上下文 ——
@@ -285,18 +293,36 @@ export function registerExtraTools(h, reg) {
             }
             return {
                 error: true,
+                submitted: currentInvocation()?.submitted ?? false,
+                ...(jobId ? { jobId, jobHandle: { jobId, clientId: currentInvocation()?.target?.clientId, worldId: currentInvocation()?.target?.worldId } } : {}),
                 message: msg,
                 scriptLines: lines.length,
                 suspectLines: suspects,
                 shownRange: from + '-' + to + '（共 ' + lines.length + ' 行）',
                 numberedScript: numbered.join('\n'),
                 hints,
-                note: '⚠️ 脚本**已提交**但执行失败。下面是带行号的脚本原文' +
+                note: (currentInvocation()?.submitted ? '已尝试提交；执行和落库状态以回执阶段及读回为准，不能由报错断定没执行。' : '未进入写请求提交。') + '下面是带行号的脚本原文' +
                     (suspects.length ? '，报错指向的行已标出' : '（报错里没给出行号，从第 1 行给起）') +
                     '。读懂再改，不要整段重贴重试。',
             };
         }
     }));
+    reg(h.makeTool('foundry_diagnostic_probe', '一次安装只记录的 F12 诊断探针，提供 template/install/status/read/stop。默认只记录名称含 [MCP修复验收] 的测试文档，另记录错误与窗口变化。不会改规则判定。read 按记录分页；stop 只移除自己的 Hook/监听/console 包装，并返回实际剩余注册项。不会删除日志。', { action: { type: 'string', enum: ['template', 'install', 'status', 'read', 'stop'] }, clientId: { type: 'string' }, offset: { type: 'integer' }, limit: { type: 'integer' } }, ['action'], async (args) => {
+        if (args.action === 'template')
+            return { version: '1.0.0', script: PROBE_SCRIPT, diagnosticOnly: true };
+        const offset = Math.max(0, Number(args.offset ?? 0)), limit = Math.min(50, Math.max(1, Number(args.limit ?? 10)));
+        const script = args.action === 'install' ? 'return ' + PROBE_SCRIPT : args.action === 'read' ? 'return window.__mcpRepairProbe?.read(' + offset + ',' + limit + ')??{running:false,records:0};' : 'return window.__mcpRepairProbe?.' + (args.action === 'stop' ? 'stop' : 'status') + '()??{running:false,records:0};';
+        return h.asObject(await h.callRelay('POST', '/execute-js', { query: h.targetingQuery(args), body: { script } }));
+    }));
+    for (const toolName of ['foundry_job_status', 'foundry_job_result', 'foundry_job_cancel']) {
+        reg(h.makeTool(toolName, '查询 background JavaScript 的浏览器任务句柄（状态/分页结果/协作取消）。必须传原 clientId/worldId/jobId。查询不会重跑脚本。completed 仅表示脚本返回；原生流程须有脚本记录的权威终态。cancel 只设协作标志，不强制中断或回滚。', { jobId: { type: 'string' }, clientId: { type: 'string' }, worldId: { type: 'string' }, offset: { type: 'integer' }, limit: { type: 'integer' } }, ['jobId', 'clientId', 'worldId'], async (args) => {
+            if (!/^[a-zA-Z0-9_-]{1,80}$/.test(String(args.jobId)))
+                return { error: true, message: '无效 jobId' };
+            const offset = Math.max(0, Number(args.offset ?? 0)), limit = Math.min(toolName === 'foundry_job_result' ? 20000 : 100, Math.max(1, Number(args.limit ?? (toolName === 'foundry_job_result' ? 10000 : 30))));
+            const script = readJobScript(String(args.jobId), String(args.worldId), offset, limit, toolName === 'foundry_job_result', toolName === 'foundry_job_cancel');
+            return h.asObject(await h.callRelay('POST', '/execute-js', { query: h.targetingQuery(args), body: { script } }));
+        }));
+    }
     reg(h.makeTool('foundry_structure', '读世界目录结构（GET /structure）：文件夹树与实体清单。types 可逗号分隔过滤（Scene/Actor/Item/JournalEntry/RollTable/Cards/Macro/Playlist）；recursive 递归子目录。\n' +
         '⚠️ **这个工具很容易一次吐出几 MB**（compendium 包会被全量带出，实测单次 3.88 MB，直接撑爆结果被截断落盘）。所以：\n' +
         '① **要查某类实体就一定给 types**（如 types:"Actor" 或 "Item,Scene"）；\n' +

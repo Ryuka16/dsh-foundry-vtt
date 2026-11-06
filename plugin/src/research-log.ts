@@ -9,6 +9,8 @@
  * 而且不能让上一次会话查过的东西给这一次背书。
  */
 
+import { taskOwner } from './execution-context.js'
+
 interface ResearchNote {
   at: number
   label: string
@@ -19,7 +21,14 @@ const RECENT_MS = 15 * 60 * 1000
 /** 最多留多少条，防内存无限涨 */
 const MAX_NOTES = 60
 
-const notes: ResearchNote[] = []
+const scopedNotes = new WeakMap<object, ResearchNote[]>()
+
+function notesForTask(): ResearchNote[] {
+  const owner = taskOwner()
+  let notes = scopedNotes.get(owner)
+  if (!notes) scopedNotes.set(owner, (notes = []))
+  return notes
+}
 
 /**
  * 哪些检索算「扫过现成实现」。
@@ -36,12 +45,13 @@ const notes: ResearchNote[] = []
  *   - kb:all / local / manuals / samples  全库检索与真实样本
  */
 const IMPL_SCAN_RE =
-  /^howto:|^ref:(?:cpr|optional|conditions|trigger|item-macro|fx-anim|activity-types|midi-properties|other-activity|enchant|daelink)|^kb:(?:all|local|manuals|samples)/
+  /^(?:start:|howto:)|^ref:(?:cpr|optional|conditions|trigger|item-macro|fx-anim|activity-types|midi-properties|other-activity|enchant|daelink)|^kb:(?:all|local|manuals|samples)/
 
 /** 记一条检索足迹（工具名 + 参数，如 howto:建角色卡 / ref:cpr / kb:all） */
 export function noteResearch(label: string): void {
   const trimmed = String(label || '').trim()
   if (!trimmed) return
+  const notes = notesForTask()
   notes.push({ at: Date.now(), label: trimmed })
   if (notes.length > MAX_NOTES) notes.splice(0, notes.length - MAX_NOTES)
 }
@@ -50,7 +60,7 @@ export function noteResearch(label: string): void {
 function recentImplScans(): Array<{ label: string; minutesAgo: number }> {
   const now = Date.now()
   const out: Array<{ label: string; minutesAgo: number }> = []
-  for (const n of notes) {
+  for (const n of notesForTask()) {
     const age = now - n.at
     if (age > RECENT_MS) continue
     if (!IMPL_SCAN_RE.test(n.label)) continue
@@ -67,7 +77,7 @@ function recentImplScans(): Array<{ label: string; minutesAgo: number }> {
 export function researchCheck(): string {
   const hits = recentImplScans()
   if (hits.length === 0) {
-    const all = notes.filter((n) => Date.now() - n.at <= RECENT_MS).map((n) => n.label)
+    const all = notesForTask().filter((n) => Date.now() - n.at <= RECENT_MS).map((n) => n.label)
     const recent = all.length ? '（最近查过：' + all.slice(-4).join('、') + '，但都不是现成实现类）' : ''
     return (
       '⚠️ 没看到你扫过现成实现' + recent + ' —— 建之前先花一次调用确认【这事是不是已经有人做过了】：' +
