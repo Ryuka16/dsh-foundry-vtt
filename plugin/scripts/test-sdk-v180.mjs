@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {fileURLToPath} from 'node:url';import {spawnSync} from 'node:child_process';
+import {loadSDK} from '../../codex-foundry-mcp/sdk.mjs';
+import {createArtifactStore} from '../../codex-foundry-mcp/artifacts.mjs';
+const fixture=fs.mkdtempSync(path.join(os.tmpdir(),'foundry-sdk180-'));
+const preload=new URL('./mock-relay.mjs',import.meta.url).href;
+const server=fileURLToPath(new URL('../../codex-foundry-mcp/server.mjs',import.meta.url));
+const cli=fileURLToPath(new URL('../../codex-foundry-mcp/call.mjs',import.meta.url));
+const env={...process.env,USERPROFILE:fixture,FOUNDRY_API_KEY:'mock-key',FOUNDRY_CLIENT_ID:'mock',FOUNDRY_RELAY_EXE:'',NODE_OPTIONS:'--import='+new URL('./mock-relay.mjs',import.meta.url).href};
+const [{Client},{StdioClientTransport}]=await Promise.all([loadSDK('client/index.js'),loadSDK('client/stdio.js')]);
+const client=new Client({name:'sdk-regression',version:'1.8.0'});const transport=new StdioClientTransport({command:process.execPath,args:['--import',preload,server],env,stderr:'pipe'});
+transport.stderr?.on('data',chunk=>process.stderr.write(chunk));
+const results=[];const call=async(name,args={})=>{const r=await client.callTool({name,arguments:args});results.push({name,args,response:r});return r;};
+try{
+ await client.connect(transport);const list=await client.listTools();assert.ok(list.tools.some(t=>t.name==='foundry_result_page'));
+ assert.equal((await call('foundry_execute_js',{})).isError,true);
+ assert.equal((await call('foundry_chat_send',{content:'x'})).isError,true);
+ await call('foundry_start_task',{task:'协议测试',budget:30});
+ assert.equal((await call('foundry_execute_js',{script:'return globalThis;'})).isError,true);
+ assert.equal((await call('foundry_execute_js',{script:'throw Error("fixture");'})).isError,true);
+ for(const script of ['return false;','return null;','return {error:"business value"};'])assert.equal((await call('foundry_execute_js',{script})).isError,false);
+ assert.equal((await call('foundry_diff',{uuid:'Item.fixture',expected:{name:'different'}})).isError,false);
+ const invalid=path.join(fixture,'invalid.json');fs.writeFileSync(invalid,JSON.stringify({script:42}));
+ const failure=spawnSync(process.execPath,[cli,'foundry_execute_js',invalid],{env,encoding:'utf8'});assert.equal(failure.status,1,failure.stderr);
+ const valid=path.join(fixture,'valid.json');fs.writeFileSync(valid,JSON.stringify({topic:'iron-rules'}));
+ const success=spawnSync(process.execPath,[cli,'foundry_reference',valid],{env,encoding:'utf8'});assert.equal(success.status,0,success.stderr);
+ const store=createArtifactStore(path.join(fixture,'artifacts')),response={isError:false,structuredContent:{_mcp:{status:'success',toolError:false},result:'x'.repeat(80000)},content:[{type:'text',text:'x'.repeat(80000)}]};
+ const presented=store.present(response);assert.equal(presented.structuredContent.truncated,true);let text='',offset=0;
+ do{const page=store.read(presented.structuredContent.artifact.id,offset,20000);text+=page.text;offset=page.nextOffset;if(!page.hasMore)break;}while(true);
+ assert.deepEqual(JSON.parse(text),response);assert.throws(()=>store.read('../../package.json'),/ARTIFACT_NOT_FOUND/);
+ const err=store.present({...response,isError:true,structuredContent:{...response.structuredContent,_mcp:{status:'unknown',toolError:true}}});assert.equal(err.isError,true);assert.equal(err.structuredContent._mcp.toolError,true);
+ fs.writeFileSync(path.join(fixture,'results.json'),JSON.stringify({results,cli:{failureExit:failure.status,successExit:success.status},artifactRoundTrip:true},null,2));
+ console.log(JSON.stringify({sdkCalls:results.length,cliExitCodes:[failure.status,success.status],artifactRoundTrip:true,report:path.join(fixture,'results.json')}));
+}finally{await client.close();}

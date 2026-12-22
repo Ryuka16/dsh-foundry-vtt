@@ -383,6 +383,56 @@ async function readLearned(): Promise<LearnedEntry[]> {
   }
 }
 
+/**
+ * 1.9.0：按任务关键词挑出最相关的坑表条目，内联进开工查证。
+ * 以前开工要单独调 foundry_knowledge{topic:"learned"}，一次拉回最近 100 条索引（约 1 万字符），
+ * 其中绝大多数与当前任务无关；这里只给命中的几条，每条一行 + 可执行的全文读取参数。
+ */
+export async function learnedDigest(keywords: string[], max = 6): Promise<Array<{ id: string; line: string; read: { topic: 'learned'; query: string } }>> {
+  const entries = await readLearned()
+  const kws = keywords.map((k) => k.toLowerCase()).filter((k) => k.length >= 2)
+  if (!entries.length || !kws.length) return []
+  return entries
+    .map((e, i) => {
+      const head = (e.id + ' ' + e.title + ' ' + e.tags.join(' ')).toLowerCase()
+      const body = (e.symptom + ' ' + e.cause + ' ' + e.fix).toLowerCase()
+      let score = 0
+      for (const k of kws) {
+        if (head.includes(k)) score += 3 + k.length
+        else if (body.includes(k)) score += 1 + k.length / 2
+      }
+      return { e, i, score }
+    })
+    .filter((x) => x.score >= 5)
+    .sort((a, b) => b.score - a.score || b.i - a.i)
+    .slice(0, max)
+    .map(({ e }) => {
+      const fix = (e.fix || e.cause || e.symptom).replace(/\s+/g, ' ').trim()
+      const title = e.title.length > 60 ? e.title.slice(0, 60) + '…' : e.title
+      return {
+        id: e.id,
+        line: e.id + ' ' + title + (fix ? ' —— ' + fix.slice(0, 140) + (fix.length > 140 ? '…' : '') : ''),
+        read: { topic: 'learned' as const, query: e.id },
+      }
+    })
+}
+
+/** 1.9.0：foundry_howto 的匹配逻辑抽出来，供开工查证内联（同一张 HOWTO 表、同一套打分）。 */
+export function howtoDigest(task: string): { title: string; file: string; also?: string; steps: string[] } | null {
+  const t = String(task || '').toLowerCase().trim()
+  if (!t) return null
+  const scored = HOWTO.map((h) => ({
+    h,
+    score: h.keys.reduce((n, k) => (t.includes(k.toLowerCase()) ? n + 1 : n), 0),
+    weight: h.keys.reduce((n, k) => (t.includes(k.toLowerCase()) ? n + k.length : n), 0),
+  }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || b.weight - a.weight)
+  if (!scored.length) return null
+  const top = scored[0].h
+  return { title: top.title, file: top.file, ...(top.also ? { also: top.also } : {}), steps: top.steps }
+}
+
 async function writeLearned(entries: LearnedEntry[]): Promise<void> {
   await mkdir(LEARNED_DIR, { recursive: true })
   await writeFile(LEARNED_FILE, renderLearned(entries), 'utf8')

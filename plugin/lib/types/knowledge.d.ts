@@ -13,6 +13,26 @@ declare const TOPICS: Record<string, {
     desc: string;
 }>;
 declare const DEFAULT_KNOWLEDGE_DIR = "C:\\Users\\\u9F99\u534E\\Desktop\\\u667A\u80FD\u4F53\\01_\u8DD1\u56E2\u5DE5\u5177\\FVTT\u6280\u672F\u8D44\u6599";
+/**
+ * 1.9.0：按任务关键词挑出最相关的坑表条目，内联进开工查证。
+ * 以前开工要单独调 foundry_knowledge{topic:"learned"}，一次拉回最近 100 条索引（约 1 万字符），
+ * 其中绝大多数与当前任务无关；这里只给命中的几条，每条一行 + 可执行的全文读取参数。
+ */
+export declare function learnedDigest(keywords: string[], max?: number): Promise<Array<{
+    id: string;
+    line: string;
+    read: {
+        topic: 'learned';
+        query: string;
+    };
+}>>;
+/** 1.9.0：foundry_howto 的匹配逻辑抽出来，供开工查证内联（同一张 HOWTO 表、同一套打分）。 */
+export declare function howtoDigest(task: string): {
+    title: string;
+    file: string;
+    also?: string;
+    steps: string[];
+} | null;
 /** 默认样本库目录（可用 config.json 的 sampleDir 覆盖）：世界导出的真实配置实体 JSON。 */
 declare const DEFAULT_SAMPLE_DIR = "C:\\Users\\\u9F99\u534E\\Desktop\\\u667A\u80FD\u4F53\\01_\u8DD1\u56E2\u5DE5\u5177\\\u602A\u7269\u4E0E\u7269\u54C1\u5361";
 /**

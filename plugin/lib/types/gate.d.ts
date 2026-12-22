@@ -1,5 +1,7 @@
 /** Learning writes invalidate immediately; disk signatures also catch edits from other processes. */
 export declare function invalidateCorpus(): void;
+/** 从任务描述里切关键词：英文按词，中文按 2~4 gram（长词优先级更高） */
+export declare function keywordsOf(text: string): string[];
 export interface KnowledgeRead {
     topic: string;
     file?: string;
@@ -29,6 +31,13 @@ export interface StartTaskResult {
  * @param budget 本次开闸允许的写操作额度
  */
 export declare function startTask(task: string, extra: string, localKnowledgeDir: string, budget: number): Promise<StartTaskResult>;
+/**
+ * 轻量续期：同一会话、同一任务、最近一次完整查证在 3 小时内且目标世界未变时，
+ * 直接重开额度，不再重复输出检索资料。条件不满足返回 null，调用方应执行完整查证。
+ */
+export declare function renewGate(task: string, budget: number): string | null;
+/** 本次开闸内某个提示是否第一次出现（用于长提示只展示一次） */
+export declare function gateFirst(flag: string): boolean;
 /** 只读工具调用：刷新活跃时间（防止「一直只读」被判定空闲） */
 export declare function touchGate(): void;
 /**

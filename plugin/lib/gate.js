@@ -120,7 +120,7 @@ const STOP_2 = new Set([
     '东西', '时候', '已经', '不是', '这样', '那样', '这种', '那种', '每个', '所有', '地方',
 ]);
 /** 从任务描述里切关键词：英文按词，中文按 2~4 gram（长词优先级更高） */
-function keywordsOf(text) {
+export function keywordsOf(text) {
     const raw = String(text || '')
         .replace(/[，。、；：:,.!?！？（）()\[\]【】「」『』"'“”‘’/\\|@#%^&*+=~`<>{}$_-]+/g, ' ');
     const chunks = raw.split(/\s+/).filter(Boolean);
@@ -325,11 +325,19 @@ const PLAYBOOK = [
     },
     {
         id: 'levelup',
-        re: /建卡|角色卡|升级|advancement|等级|授予/i,
-        title: 'advancement 与建卡',
-        verdict: 'advancement.apply() **只改内存**，绕过升级向导 = 僵尸物品（客户端看着完整、服务器从没收到，之后 update/delete 全报 Item "xxx" does not exist）。' +
-            '正确姿势：影子卡算 → 真卡收，且 createEmbeddedDocuments 必须传 {keepId:true}。',
-        read: '资料库/血的教训/血的教训-建卡与升级授予篇.md',
+        re: /建卡|角色卡|升级|advancement|等级|授予|子职|ItemGrant/i,
+        title: 'advancement 与建卡 / 子职制作',
+        verdict: '① 升级应用：advancement.apply() **只改内存**，绕过升级向导 = 僵尸物品（客户端看着完整、服务器从没收到，之后 update/delete 全报 Item "xxx" does not exist）；正确姿势是影子卡算 → 真卡收，且 createEmbeddedDocuments 必须传 {keepId:true}。' +
+            '② 手写子职/种族/背景：system.advancement 必须是**数组**（写成对象 {id:{...}} 会静默退回空数组导致升级选项全空）；先建子特性 Item 取真实 uuid 并判空后再写入父级 ItemGrant.configuration.items；子职必填 classIdentifier；特性 Item 勿写 advancement:{}。',
+        read: '资料库/血的教训/血的教训-建卡与升级授予篇.md；foundry_reference{topic:"activity-types"} / {topic:"pitfalls"}',
+    },
+    {
+        id: 'automation-debug',
+        re: /自动化.*不生效|不触发|不自动|没扣血|没上状态|客户端开关|roll automation|workflow\.aborted/i,
+        title: '自动化不生效先查开关与依赖，再跑探针',
+        verdict: '先查 Midi-QOL 客户端设置「Enable roll automation support」及 GM/玩家自动掷骰与自动应用伤害/效果开关；命中上状态链强依赖 DAE 模块（见 daelink）；行动版 OverTime 单独勾 Is Over Time 不触发（须配 AE Override flags.midi-qol.ActivityOverTime）。' +
+            '定位仍不明时先跑 F12 探针（foundry_reference{topic:"probe"}），别猜数据改 30 版；复杂自动化按 7 项实测矩阵验收且静态校验与游戏内实测分开报告。',
+        read: 'foundry_reference{topic:"verify"} / {topic:"probe"} / {topic:"daelink"}',
     },
     {
         id: 'lh-engine',
@@ -424,16 +432,16 @@ export async function startTask(task, extra, localKnowledgeDir, budget) {
         out.push('（任务手册没命中 —— 说明这事可能是新类型，下面按关键词扫原文）');
         out.push('');
     }
-    // ② 关键词扫全库
+    // ② 关键词扫全库（1.9.0：每词最多 3 个文件 × 2 行、只展示最精确的 4 个词，控制开工固定开销）
     const results = [];
     for (const kw of kws) {
-        const r = searchKeyword(docs, kw);
+        const r = searchKeyword(docs, kw, 2, 3);
         if (r.hits.length)
             results.push(r);
     }
     // 精确优先：命中文件少、行多的排前面
     results.sort((a, b) => a.files - b.files || b.hits.length - a.hits.length || b.kw.length - a.kw.length);
-    const shown = results.slice(0, 5);
+    const shown = results.slice(0, 4);
     const usedKeys = new Set();
     const references = [];
     if (shown.length) {
@@ -465,8 +473,7 @@ export async function startTask(task, extra, localKnowledgeDir, budget) {
     out.push('════ 闸门已开 ════');
     out.push(g);
     out.push('');
-    out.push('下一步：按每条命中附带的「读全文」参数读取对应库；大文件先 query 再 offset。手册与索引没有覆盖的正常需求可继续查证、使用模块能力或按实测实现。');
-    out.push('做完如果踩到新坑且**实测确认**了解法 → foundry_learn 记一条；可复用的成功做法 → foundry_learn{action:"add", kind:"recipe", title:"<任务>", cause:"<关键步骤>", fix:"<验证方法>"}。');
+    out.push('需要全文时按「读全文」参数读取；手册未覆盖的需求可继续查证实现。实测确认的新坑或成功做法 → foundry_learn{action:"add", kind:"recipe", title, cause, fix}。');
     const sessionId = taskSessionId();
     if (!sessionId)
         out.push('作用域：当前工具注册连接（宿主未提供会话身份）；不要把它表述为跨连接或逐聊天认证。');
@@ -483,6 +490,8 @@ export async function startTask(task, extra, localKnowledgeDir, budget) {
         scope: sessionId ? 'session' : 'registration',
     };
 }
+const RENEW_WINDOW_MS = 3 * 60 * 60 * 1000;
+const lastResearch = new WeakMap();
 /** 开闸后有效时长 */
 const GATE_TTL_MS = 45 * 60 * 1000;
 /** 空闲多久算「换了个会话」→ 自动关闸 */
@@ -510,8 +519,38 @@ function activeGate() {
 function openGate(task, playbook, budget) {
     const b = Number.isFinite(budget) && budget > 0 ? Math.max(1, Math.floor(budget)) : DEFAULT_BUDGET;
     gates.set(taskOwner(), { task, at: Date.now(), lastTouch: Date.now(), budget: b, used: 0, playbook });
+    lastResearch.set(taskOwner(), { task, at: Date.now(), playbook });
     return ('✅ 已开闸：任务「' + (task || '未命名') + '」｜额度 ' + b + ' 额度点 ｜ 有效期 45 分钟' +
         '（空闲 20 分钟自动关闸，额度用完自动关闸 → 重跑 foundry_start_task 即可续）');
+}
+/**
+ * 轻量续期：同一会话、同一任务、最近一次完整查证在 3 小时内且目标世界未变时，
+ * 直接重开额度，不再重复输出检索资料。条件不满足返回 null，调用方应执行完整查证。
+ */
+export function renewGate(task, budget) {
+    const owner = taskOwner();
+    const rec = lastResearch.get(owner);
+    if (!rec || Date.now() - rec.at > RENEW_WINDOW_MS)
+        return null;
+    const want = String(task || '').trim();
+    if (want && want !== rec.task)
+        return null;
+    const prev = gates.get(owner);
+    const b = Number.isFinite(budget) && budget > 0 ? Math.max(1, Math.floor(budget)) : DEFAULT_BUDGET;
+    gates.set(owner, { task: rec.task, at: Date.now(), lastTouch: Date.now(), budget: b, used: 0, playbook: rec.playbook, targetKey: prev?.targetKey ?? rec.targetKey });
+    const left = Math.max(0, Math.floor((RENEW_WINDOW_MS - (Date.now() - rec.at)) / 60000));
+    return '✅ 已续期：任务「' + rec.task + '」｜额度 ' + b + ' 点｜沿用 ' + Math.floor((Date.now() - rec.at) / 60000) + ' 分钟前的查证（续期窗口还剩 ' + left + ' 分钟；换任务或换世界需完整查证）';
+}
+/** 本次开闸内某个提示是否第一次出现（用于长提示只展示一次） */
+export function gateFirst(flag) {
+    const { gate } = activeGate();
+    if (!gate)
+        return true;
+    gate.shown ??= new Set();
+    if (gate.shown.has(flag))
+        return false;
+    gate.shown.add(flag);
+    return true;
 }
 /** 只读工具调用：刷新活跃时间（防止「一直只读」被判定空闲） */
 export function touchGate() {
@@ -523,6 +562,7 @@ function refuseText(toolName, why) {
     return ('当前任务需要重新查证，' + toolName + ' 的这次写请求未提交：' + why + '。\n' +
         '这不表示该效果不支持。用当前任务重新查证即可继续，批量工程可设置适合的 budget：\n' +
         '  foundry_start_task{ task: "<你要做的事，中文口语说清，例：给焚身爆的 AoE 排除施法者>" }\n' +
+        '同一任务 3 小时内、目标世界未变时可轻量续期：foundry_start_task{ task: "<原任务>", renew: true }（只回一行，不重复输出资料）。\n' +
         '手册未收录的新效果也可查证实现；明确未提交的预检失败和纯预览不扣额度。\n' +
         '不许用 pwsh 直调 relay 或其他通道绕过查证。');
 }
@@ -541,8 +581,12 @@ export function gateBlock(toolName, options = {}) {
     if (options.checkBudget !== false && gate.used + cost > gate.budget) {
         return refuseText(toolName, '「' + gate.task + '」剩余额度 ' + (gate.budget - gate.used) + '/' + gate.budget + '，本次需要 ' + cost + '；可重跑 foundry_start_task 续办并调整 budget');
     }
-    if (options.targetKey)
+    if (options.targetKey) {
         gate.targetKey = options.targetKey;
+        const rec = lastResearch.get(taskOwner());
+        if (rec)
+            rec.targetKey = options.targetKey;
+    }
     if (options.consume !== false)
         gate.used += cost;
     gate.lastTouch = Date.now();
@@ -556,7 +600,7 @@ export function gateWarn() {
     const left = gate.budget - gate.used;
     if (left > 5)
         return '';
-    return '闸门剩余额度 ' + left + ' 额度点（用完需重跑 foundry_start_task）';
+    return '闸门剩余额度 ' + left + ' 额度点（用完可 foundry_start_task{task, renew:true} 轻量续期）';
 }
 /** 只读用：当前闸门状态一句话 */
 export function gateStatus() {
@@ -571,7 +615,7 @@ export function gateStatus() {
         unit: 'points', remaining: gate.budget - gate.used, costs: { default: 1, foundry_execute_js: 3 },
         estimatedCalls: { default: Math.floor(gate.budget - gate.used), foundry_execute_js: Math.floor((gate.budget - gate.used) / 3) },
         idleMinutesLeft: Math.max(0, Math.floor((GATE_IDLE_MS - (Date.now() - gate.lastTouch)) / 60000)),
-        renew: { tool: 'foundry_start_task', args: { task: gate.task, budget: gate.budget } },
+        renew: { tool: 'foundry_start_task', args: { task: gate.task, budget: gate.budget, renew: true } },
         minutesLeft: Math.max(0, Math.floor((GATE_TTL_MS - (Date.now() - gate.at)) / 60000)),
     };
 }

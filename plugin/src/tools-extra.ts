@@ -72,7 +72,7 @@ const FORBIDDEN_PATTERNS: Array<[string, RegExp]> = [
 ]
 
 /** 逐行扫脚本，返回命中的黑名单项（含行号与那一行原文，方便直接改）。 */
-function scanForbidden(script: string): Array<{ pattern: string; line: number; text: string }> {
+export function scanForbidden(script: string): Array<{ pattern: string; line: number; text: string }> {
   const hits: Array<{ pattern: string; line: number; text: string }> = []
   const lines = script.split('\n')
   for (let i = 0; i < lines.length; i++) {

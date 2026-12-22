@@ -54,7 +54,7 @@ const FORBIDDEN_PATTERNS = [
     ['import(', /import\(/],
 ];
 /** 逐行扫脚本，返回命中的黑名单项（含行号与那一行原文，方便直接改）。 */
-function scanForbidden(script) {
+export function scanForbidden(script) {
     const hits = [];
     const lines = script.split('\n');
     for (let i = 0; i < lines.length; i++) {

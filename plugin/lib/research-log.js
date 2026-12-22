@@ -35,7 +35,7 @@ function notesForTask() {
  *   - ref:midi-properties 29 键（automationOnly / triggeredActivityId 等现成开关）
  *   - kb:all / local / manuals / samples  全库检索与真实样本
  */
-const IMPL_SCAN_RE = /^(?:start:|howto:)|^ref:(?:cpr|optional|conditions|trigger|item-macro|fx-anim|activity-types|midi-properties|other-activity|enchant|daelink)|^kb:(?:all|local|manuals|samples)/;
+const IMPL_SCAN_RE = /^(?:start:|howto:|fix:)|^ref:(?:cpr|optional|conditions|trigger|item-macro|fx-anim|activity-types|midi-properties|other-activity|enchant|daelink)|^kb:(?:all|local|manuals|samples)/;
 /** 记一条检索足迹（工具名 + 参数，如 howto:建角色卡 / ref:cpr / kb:all） */
 export function noteResearch(label) {
     const trimmed = String(label || '').trim();
@@ -65,11 +65,14 @@ function recentImplScans() {
  * 查过 → 报「已扫过」并列出足迹（让 AI 自己核对扫的是不是相关的）；
  * 没查过 → 报「没看到」并给两条最省事的查法。
  */
-export function researchCheck() {
+export function researchCheck(full = true) {
     const hits = recentImplScans();
     if (hits.length === 0) {
         const all = notesForTask().filter((n) => Date.now() - n.at <= RECENT_MS).map((n) => n.label);
         const recent = all.length ? '（最近查过：' + all.slice(-4).join('、') + '，但都不是现成实现类）' : '';
+        // 1.9.0：完整清单每次开闸只展示一次，之后的写入回执只给一行（以前每次写入都追加约 650 字）
+        if (!full)
+            return '⚠️ 未见现成实现扫描' + recent + '；顺序与入口见本任务首次写入回执，或 foundry_reference{topic:"cpr", brief:true}。';
         return ('⚠️ 没看到你扫过现成实现' + recent + ' —— 建之前先花一次调用确认【这事是不是已经有人做过了】：' +
             'foundry_howto{task:"<你在做什么>"}，或 foundry_reference{topic:"cpr"|"optional"|"conditions"|"trigger"|"item-macro"}。' +
             '★ 可能的来源远不止 CPR，按这个顺序过一遍：' +
@@ -82,6 +85,8 @@ export function researchCheck() {
             '若你已确认过没有现成的（例如刚查过但用的是别的方式），忽略本条即可。');
     }
     const top = hits.slice(-4).map((h) => h.label + (h.minutesAgo > 0 ? '（' + h.minutesAgo + ' 分钟前）' : '（刚刚）'));
+    if (!full)
+        return '✅ 已扫过现成实现：' + top.join('、');
     return ('✅ 已扫过现成实现：' + top.join('、') + '。若这次要做的机制与上面扫的不是同一类，建议补一次检索。' +
         '⚠️ 【抗压缩提醒】上面只是「查过」的记录，具体内容在对话上下文里 —— ' +
         '如果你这一轮被压缩过、已经不记得查到了什么，别凭模糊印象写：' +

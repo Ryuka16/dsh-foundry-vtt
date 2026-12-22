@@ -24,5 +24,11 @@ export interface ExtraHelpers {
 type Reg = (t: {
     name: string;
 }) => void;
+/** 逐行扫脚本，返回命中的黑名单项（含行号与那一行原文，方便直接改）。 */
+export declare function scanForbidden(script: string): Array<{
+    pattern: string;
+    line: number;
+    text: string;
+}>;
 export declare function registerExtraTools(h: ExtraHelpers, reg: Reg): void;
 export {};

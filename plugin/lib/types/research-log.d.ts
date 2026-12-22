@@ -15,4 +15,4 @@ export declare function noteResearch(label: string): void;
  * 查过 → 报「已扫过」并列出足迹（让 AI 自己核对扫的是不是相关的）；
  * 没查过 → 报「没看到」并给两条最省事的查法。
  */
-export declare function researchCheck(): string;
+export declare function researchCheck(full?: boolean): string;

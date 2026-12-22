@@ -106,7 +106,7 @@ const DESC_STYLE_PROMPT = `## FVTT 文案风格（写物品/怪物/特性/法术
 
 ### 四、用户要调性时
 用户说「加点氛围」「像棺材那种厚重」「别太网文」时，**只调语气，不改长度上限，不加机制**；改完仍要满足上面三条。`;
-const WORKFLOW_PROMPT = `## FVTT 工作铁律（写任何 FVTT 内容前必须遵守）
+const WORKFLOW_PROMPT_FULL = `## FVTT 工作铁律（写任何 FVTT 内容前必须遵守）
 
 ★★ 第 -2 条 · 任务查证与写入管理 ★★
 **开始配置或修改世界内容之前，先调 foundry_start_task{task:"<你要做什么，中文口语>"}。**
@@ -119,6 +119,7 @@ foundry_start_task 会替你做完三件事：① 命中**任务手册**（${pla
 
 ★★ 第 -1 条 · 动手前必查（**任务级**入口，优先级高于下面所有条目）★★
 任何 FVTT 任务依次调用 foundry_howto、foundry_reference{topic:"iron-rules"}、foundry_knowledge{topic:"learned"}；做过的任务也要查，记不清时重查。
+若当前环境已加载龙华资料库（只读 MCP longhua-rag），查询 FVTT 相关技术资料、模块文档与历史踩坑时应优先调用 library_search（常用 category="FVTT 技术文档" / "模组与宏开发"）并配合本插件工具核对；未加载则直接使用本插件内置知识库。
 **禁止用「我知道 dnd5e 大概怎么弄」当理由跳过。** 猜着做 30 版的代价远大于读一篇文档。
 做下面这些事之前，**第一动作是读指定文档**（foundry_knowledge + file 参数），不许直接上手试：
 
@@ -145,7 +146,7 @@ foundry_start_task 会替你做完三件事：① 命中**任务手册**（${pla
 - 用户说「改一下」就改参数、重出预览；**不要把「用户同意过任务」理解成「我可以随便改」**。
 - 落库后回报要具体：uuid + 实际落库的关键值，不是「已完成」三个字。
 1. 先查后写，严禁凭记忆手搓 dnd5e JSON：
-- 结构模板 → foundry_reference（主题：weapon/roll-data/save-activity/effect/creature/feat/spell/status-list/bonuses/midi-over-time/midi-flags/other-activity/activity-types/midi-properties/daelink/probe/item-macro/aura/dae/conditions/enchant/optional/trigger/overtime-activity/iron-rules/pitfalls），模板秒回，照抄改数值。**主题越长越要先加 brief:true 只取速查卡**（省 90% token：activity-deep 全文 2.4 万字符≈1.5 万 token，速查卡仅 900 字符；aura/fx-anim/cpr/activity-types 同样带速查卡），不够再看全文。**写任何公式/DC/加值字段前先看 roll-data**；写多活动物品前看 other-activity + activity-types；**卡面全对但游戏里不生效，第一动作是 foundry_reference{topic:"probe"} 拿一段 F12 探针给使用者跑，别改代码猜**；**「命中 → 豁免 → 中毒」不生效先看 daelink**（最常见原因：没装 DAE 模块，midi 里 hasActivityEffects = hasDAE(this) && ... 整段跳过）。
+- 结构模板 → foundry_reference（主题：weapon/roll-data/save-activity/effect/creature/feat/spell/status-list/bonuses/midi-over-time/midi-flags/other-activity/activity-types/midi-properties/daelink/probe/item-macro/aura/dae/conditions/enchant/optional/trigger/overtime-activity/verify/exec-js/cpr/v14-compat/damage-colors/iron-rules/pitfalls），模板秒回，照抄改数值。**主题越长越要先加 brief:true 只取速查卡**（省 90% token：activity-deep 全文 2.4 万字符≈1.5 万 token，速查卡仅 900 字符；aura/fx-anim/cpr/activity-types 同样带速查卡），不够再看全文。**写任何公式/DC/加值字段前先看 roll-data**；写多活动物品前看 other-activity + activity-types；**卡面全对但游戏里不生效，第一动作是 foundry_reference{topic:"probe"} 拿一段 F12 探针给使用者跑，别改代码猜**；**「命中 → 豁免 → 中毒」不生效先看 daelink**（最常见原因：没装 DAE 模块，midi 里 hasActivityEffects = hasDAE(this) && ... 整段跳过）。
 - 真实样本 → foundry_knowledge topic:"samples" 列索引找同类实体（怪物卡/武器/状态与中毒/持续伤害OverTime/光环/物品宏/DAE特殊时长/法术特性/装备/奇物），file 读样本（大文件先 query 关键词再 offset 翻页）。0 实例的键名禁止写进文档。
 - 图标路径 → **做物品/效果/token 前，先 foundry_search_icon{keyword:"sword"} 检索，把返回的候选列表看一遍，自己挑一张最贴的填进 img / effectImg**（这是你的活，别指望插件替你选）。可加 dir:"weapons/polearms" 收窄、一次最多 200 条。搜不到就换词根（longsword → sword、warhammer → hammer、handaxe → axe、quarterstaff → staff —— 这些整词在真源里不存在），或 foundry_file_system{source:"public", path:"icons/weapons"} 翻真实目录看实物；要分类全貌时读 topic:"icon-map"（13 大类 + 效果图标对照表）。6560 条真源随插件发布，任何环境可用。**一律用 webp（真源 6248 条实物图），禁止用 icons/svg/ 那 118 条抽象方块图（aura.svg/circle.svg 之类），也不要用 systems/dnd5e/icons/svg/ 那 237 条系统 UI 图标**。禁止猜路径，猜错 = 卡面裂图。
 - **模块 API / 标志名 / 函数签名** → 先 foundry_knowledge topic:"manuals" 不带 file 列索引（模块官方文档与飞书原文，实际数量由索引计算，随插件发布），再 file 读原文、query grep 定位。**要写具体模块的东西时必查**：Sequencer 特效、midi-qol flags、DAE 键名、AC5E、TokenMagic、Rest Recovery、Automated Animations、CPR 宏。**纯 dnd5e 结构不用查**（走上面第 1、2 行就够）。
@@ -203,11 +204,42 @@ foundry_start_task 会替你做完三件事：① 命中**任务手册**（${pla
 - 最正规的「绑活动」按钮（dnd5e 官方写法，点了走该活动完整流程）：<a class="roll-action" data-type="attack" data-formula="+8" data-activity-uuid="活动uuid">+8 攻击</a>
 - ⚠️ **写错不会报错** —— 不匹配 enricher 正则的内容会原样显示成纯文本，FVTT 不会提示你写错了。
 - 完整语法表见 foundry_reference{topic:"item-fields"}，或 foundry_knowledge{topic:"local", file:"FVTT-monster-spec-v2_1.md"} 的 §12.3。`;
+/**
+ * 1.9.0 常驻系统提示精简版（原 WORKFLOW_PROMPT_FULL + DESC_STYLE_PROMPT 约 1.4 万字，每个会话常驻、每轮重发）。
+ * 完整原文没有删，改为 foundry_reference{topic:"workflow"} / {topic:"desc-style"} 按需读取；
+ * 「先查后做」由 foundry_start_task 的闸门在工具层强制，不依赖这段提示的篇幅。
+ */
+const WORKFLOW_PROMPT = `## FVTT 工作流（精简版；完整铁律 foundry_reference{topic:"workflow"}）
+1. 先 foundry_list_worlds 确认在线世界，不凭历史 ID 操作；多世界在线时让用户指定。
+2. 修改世界前调 foundry_start_task{task:"<中文口语任务>"}：它一次完成开工三查（foundry_howto 任务手册、iron-rules 铁律速查、与任务相关的 learned 坑表）并开闸，不必再分别调用这三个工具，需要全文时再按返回的读取参数读。闸门关闭后，同一任务用 foundry_start_task{task, renew:true} 轻量续期。不许用 pwsh 直调 relay 绕过闸门。
+3. 精修物品/法术/特性：foundry_item_fix_context{uuid} 一次拿骨架 + 规则原文 + CPR/GPS/MISC 现成实现 + 相关坑；改完用 foundry_item_test{uuid} 在隔离场景实测，以回执为准。
+4. 先查后写，不凭记忆手搓 dnd5e 5.3.3 JSON：结构看 foundry_reference（长主题先 brief:true），真实样本看 foundry_knowledge{topic:"samples"}，模块 API 看 topic:"manuals"；本机资料优先 longhua-rag 的 library_search。dnd5e 官方 wiki 是 6.0.0，别照抄。
+5. 读实体默认 foundry_get_entity{summary:true}；大结果按回执里的 artifact 分页读。
+6. 公式、DC、加值用 @ 动态引用，不写死；文档 _id 恰好 16 位字母数字；图标先 foundry_search_icon 再填 webp。
+7. 写物品描述或聊天文案前先读 foundry_reference{topic:"desc-style"}（官方格式：总述一段 + 每个效果一段，交代动作/时机/距离/对抗/结果/持续/充能，用官方译名）。
+8. 拿不准的键名、参数、路径先查，查不到就标「未验证」或问用户；实测确认的新坑立刻 foundry_learn。`;
+/** 5E 规则纯文本目录：config.json rulesTextDir → 环境变量 FOUNDRY_RULES_TEXT_DIR → 资料库目录同级的 00_规则资料。 */
+const RULES_TEXT_SUBDIR = join('..', '..', '00_规则资料', '5E 不全书-纯文本-GB18030校准');
+function readRulesDir() {
+    let c = {};
+    try {
+        c = JSON.parse(readFileSync(CONFIG_FILE, 'utf8').replace(/^\uFEFF/, ''));
+    }
+    catch {
+        // 无文件/损坏：走 env + 默认。
+    }
+    if (c.rulesTextDir)
+        return c.rulesTextDir;
+    if (process.env.FOUNDRY_RULES_TEXT_DIR)
+        return process.env.FOUNDRY_RULES_TEXT_DIR;
+    return join(c.knowledgeDir || process.env.FOUNDRY_KNOWLEDGE_DIR || DEFAULT_KNOWLEDGE_DIR, RULES_TEXT_SUBDIR);
+}
 import { summarizeDoc } from './summarize.js';
-import { registerReferenceTools } from './reference.js';
-import { registerKnowledgeTools, DEFAULT_KNOWLEDGE_DIR, DEFAULT_SAMPLE_DIR } from './knowledge.js';
+import { registerReferenceTools, REFERENCE } from './reference.js';
+import { registerKnowledgeTools, DEFAULT_KNOWLEDGE_DIR, DEFAULT_SAMPLE_DIR, learnedDigest, howtoDigest } from './knowledge.js';
 import { registerMinimalTools } from './minimal.js';
-import { startTask, gateBlock, gateWarn, gateStatus, touchGate, playbookList, } from './gate.js';
+import { registerItemFixTools } from './item-fix.js';
+import { startTask, renewGate, gateFirst, keywordsOf, gateBlock, gateWarn, gateStatus, touchGate, playbookList, } from './gate.js';
 /** dnd5e 文档 _id 铁律：恰好 16 位字母数字。超长/非法 id 会被 5.3.3 拒绝创建。 */
 const ID_RE = /^[A-Za-z0-9]{16}$/;
 /** 加密级纯随机 16 位（crypto.randomBytes → hex，均匀分布，Node 内置零依赖）。 */
@@ -336,7 +368,8 @@ async function getCfg() {
 }
 // ── 工具 JSON 文本渲染 + 原始 ToolDefinition 构造 ──────────────
 function jsonRender(_args, value) {
-    return [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }];
+    // 1.9.0：紧凑 JSON。带缩进的格式实测让同一份数据多出约 50% 字符（冰刃全文 24,202 → 15,990）。
+    return [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }];
 }
 /**
  * 递归剔除 undefined / function / symbol。
@@ -929,7 +962,7 @@ export function apply(ctx) {
     // 只要它动手，就必须在返回值里看到自检结论。挂在这一层 = 覆盖 index / minimal / tools-extra 三个模块的全部写工具。
     const MUTATING_TOOL_RE = new RegExp('^foundry_(' +
         'execute_js|job_cancel|update_entity|create_entity|delete_entity|import_entity|modify_actor|' +
-        'create_item_minimal|create_creature|create_batch|patch_item|' +
+        'create_item_minimal|create_creature|create_batch|patch_item|item_test|' +
         'add_effect|remove_effect|place_token|move_token|manage_folder|' +
         'scene_create|scene_update|scene_delete|switch_scene|' +
         'canvas_create|canvas_update|canvas_delete|' +
@@ -977,7 +1010,7 @@ export function apply(ctx) {
                 if (invocation.blocked)
                     out = refused();
                 const warn = guarded ? gateWarn() : '';
-                return { ...asObject(out), _mcp: outcome(invocation, out), ...(guarded ? { researchCheck: researchCheck() } : {}), ...(warn ? { gateWarning: warn } : {}) };
+                return { ...asObject(out), _mcp: outcome(invocation, out), ...(guarded ? { researchCheck: researchCheck(gateFirst('researchCheck')) } : {}), ...(warn ? { gateWarning: warn } : {}) };
             });
         };
         tools.register(t);
@@ -988,9 +1021,8 @@ export function apply(ctx) {
         if (ctx.systemPrompt?.section) {
             const dispose = ctx.systemPrompt.section({ name: 'dsh-foundry-vtt:workflow', order: 150, text: WORKFLOW_PROMPT });
             ctx.effect?.(() => dispose);
-            // 文案风格段（order 160，紧随铁律之后）：来源 = 用户提示词库 05_扮演技巧.md §14/§23 + 04_战斗描述.md
-            const dispose2 = ctx.systemPrompt.section({ name: 'dsh-foundry-vtt:desc-style', order: 160, text: DESC_STYLE_PROMPT });
-            ctx.effect?.(() => dispose2);
+            // 1.9.0：文案风格段（约 4 千字）不再常驻系统提示，改为 foundry_reference{topic:"desc-style"} 按需读取；
+            // 精简版工作流里保留了「写描述前先读」的硬要求与三条核心规范。
         }
     }
     catch { /* 旧环境无 systemPrompt service 时静默降级 */ }
@@ -1029,6 +1061,7 @@ export function apply(ctx) {
                     },
                     extra: { type: 'string', description: '可选：补充关键词（任务描述里漏掉的关键名词，如 "midi-qol -self"、"download 路径"）' },
                     budget: { type: 'number', description: '可选：本次开闸的写操作额度，默认 25。批量大工程可调高（如 60），但别一次开到底' },
+                    renew: { type: 'boolean', description: '可选：true = 轻量续期。同一任务、最近一次完整查证在 3 小时内且目标世界未变时，只重开额度、回一行；不满足条件自动执行完整查证' },
                 },
                 required: ['task'],
                 additionalProperties: true,
@@ -1052,9 +1085,42 @@ export function apply(ctx) {
                         message: 'task 必填 —— 用中文把你要做的事说清（例："给焚身爆的 AoE 排除施法者"）。空任务等于没查。',
                     };
                 }
-                const r = await startTask(task, String(args.extra ?? ''), readLocalKb(), Number(args.budget ?? 25));
+                const budget = Number(args.budget ?? 25);
+                if (args.renew === true) {
+                    const renewed = renewGate(task, budget);
+                    if (renewed) {
+                        noteResearch('renew:' + task);
+                        return { content: renewed, task, renewed: true, gate: renewed, scope: 'renew' };
+                    }
+                }
+                const r = await startTask(task, String(args.extra ?? ''), readLocalKb(), budget);
                 noteResearch('start:' + task);
-                return r;
+                // 1.9.0：开工三查内联。howto 手册、iron-rules 速查、与任务相关的坑表条目一次返回，
+                // 不必再分别调用 foundry_howto / foundry_reference{iron-rules} / foundry_knowledge{learned}（合计约 1.3 万字）。
+                const extraText = task + ' ' + String(args.extra ?? '');
+                const lines = [];
+                const how = howtoDigest(extraText);
+                if (how) {
+                    noteResearch('howto:' + task);
+                    lines.push('════ howto：' + how.title + ' ════');
+                    lines.push('必读：foundry_knowledge{topic:"local", file:"' + how.file + '"}' + (how.also ? '；配套：' + how.also : ''));
+                    for (const s of how.steps.slice(0, 6))
+                        lines.push('  · ' + (s.length > 160 ? s.slice(0, 160) + '…' : s));
+                }
+                lines.push('════ 铁律速查（全文 foundry_reference{topic:"iron-rules"}）════');
+                lines.push('0 实例的键名=臆造不用｜键名/API/图标要有出处，没有标「未验证」｜先做 1 个实测通过再批量｜资料≠实测，第一次用必须实测｜失败：根因→对照金标准→最小修复｜实测确认的坑立刻 foundry_learn');
+                noteResearch('ref:iron-rules');
+                const learned = await learnedDigest(keywordsOf(extraText), 6);
+                noteResearch('kb:learned');
+                if (learned.length) {
+                    lines.push('════ 相关坑表 ' + learned.length + ' 条（全文 foundry_knowledge{topic:"learned", query:"<编号>"}）════');
+                    for (const l of learned)
+                        lines.push('  ' + l.line);
+                }
+                else {
+                    lines.push('坑表没有与本任务关键词相关的条目（需要时 foundry_knowledge{topic:"learned", query:"关键词"}）。');
+                }
+                return { ...r, content: r.content + '\n' + lines.join('\n'), learned: learned.map((l) => l.id), ...(how ? { howto: how.title } : {}) };
             },
         };
         REG(startTaskTool);
@@ -1714,6 +1780,9 @@ export function apply(ctx) {
     // 21+. 全量补齐：dnd5e 系统操作 / 遭遇回合 / 场景画布 / 聊天 / 用户 / 宏 JS / 文件 / 声音 / 世界信息。
     registerExtraTools({ makeTool, callRelay, asObject, targetingQuery }, REG);
     // 87. 内置结构参考库（本地模板，省 token）。
+    // 1.9.0：原常驻系统提示的完整铁律与文案风格改为参考主题，按需读取。
+    REFERENCE['workflow'] = WORKFLOW_PROMPT_FULL;
+    REFERENCE['desc-style'] = DESC_STYLE_PROMPT;
     registerReferenceTools(REG);
     // 88. 按需读用户本地 FVTT 资料库（血泪教训/数据字典/图标真源）+ 本地样本库（真实配置实体 JSON 抄改）。
     registerKnowledgeTools(REG, () => {
@@ -1741,6 +1810,8 @@ export function apply(ctx) {
     });
     // 89. 省 token 快速建武器：AI 只给关键字段，插件本地组装实测完整结构一次 create。
     registerMinimalTools({ makeTool, callRelay, asObject, normalizeDocIds, targetingQuery }, REG);
+    // 90. 1.9.0 精修专用：一次拿齐修复上下文 + 隔离实测。
+    registerItemFixTools({ makeTool, callRelay, asObject, targetingQuery, readRulesDir }, REG);
     ctx.logger?.info?.('[' + name + '] FVTT 控制工具已就绪（relay + ' + registeredToolCount + ' 工具）。配置：' + CONFIG_FILE);
 }
 export { name, inject };

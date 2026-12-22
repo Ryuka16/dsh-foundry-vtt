@@ -366,6 +366,7 @@ foundry_knowledge{topic:"manuals", file:"飞书知识库/30-掷骰数据.md"}
 
 【实测合法落点（样本库全量 grep，全部来自真实世界导出）】
 damage.base.custom.formula             "2d6 + @mod +1"、"1@scale.monk.die + @mod"  ← 动态伤害骰走这里（须 custom.enabled:true）
+activities.<act>.damage.parts[].number 仅收纯整数（NumberField）：骰数随等级/比例值动态变化（如 @scale.rogue.sneak-attack）时勿塞进 number，改开 custom:{enabled:true, formula:"..."}
 activities.<act>.damage.parts[].bonus  "@mod"
 activities.<act>.save.dc.formula       "8 + @prof"、"8 + @prof + @abilities.dex.mod"
 activities.<act>.roll.formula          "1d20 + @mod"
@@ -386,7 +387,7 @@ attributes.ac.formula                  "12 + @abilities.int.mod"（配合 attrib
   ⇒ 想要「固定 DC」→ 写 "" + formula:"16"。两种都对，按设计意图选，别混。
   ⇒ 验证方法：把物品挂到角色身上，execute_js 读 a.save.dc.value。
 
-【公式不生效时的排查顺序】① 是否写进了会被 5.3.3 清洗的字段（典型：activity.damage.parts[].formula 会被清空）② custom.enabled 是否为 true ③ 引用路径是否拼错——F12 打 canvas.tokens.controlled[0].actor.getRollData() 看真实可用键`,
+【公式不生效时的排查顺序】① 是否写进了会被 5.3.3 清洗或类型拒收的字段（典型：activity.damage.parts[].formula 会被清空；damage.parts[].number 只收纯整数不可写 @ 公式）② custom.enabled 是否为 true ③ 引用路径是否拼错——F12 打 canvas.tokens.controlled[0].actor.getRollData() 看真实可用键`,
     weapon: `【dnd5e 5.3.3 武器物品模板 · 已验证】
 流程：foundry_create_entity{entityType:"Item", data:<本模板>} 创建物品 → foundry_modify_actor{action:"give", itemUuid} 给怪物。
 铁律：伤害骰只写 system.damage.base{number,denomination,bonus,types}；activities 的 damage.parts 必须留空数组 + includeBase:true；写 parts[].formula 会被 5.3.3 清洗成空（怪物没伤害）。
@@ -899,6 +900,7 @@ midi v13 官方定义：triggeredActivityId = "Select another activity ON THIS I
   ② 物品宏（社区标准）：feat 上写 ItemMacro，用 MidiQOL.completeItemUse(weapon) /
      MidiQOL.completeActivityUse(activityRef) 依次结算。midi 的 use 选项支持
      activityId / activityIdentifier / targetUuids / targetsToUse 精确控制每次用哪个活动、打哪些目标。
+     ⚠️ 调用 completeActivityUse / completeItemUse 必须处理返回空值或 workflow.aborted（被玩家取消或条件拦截时）。
   ③ CPR 预制：装了 chris-premades 直接用它的 Multiattack 自动化（见 cpr 主题）。
 备注：官方怪物图鉴（暮光审判官 X3aP0qNQEPXUOhiV / 铁卫 RSukGm2PyHWRYYr1）的「多重攻击」都是
       feat + utility 活动，点了【只在聊天卡提示】，由 GM 手动点两次武器 —— 这是官方做法，不是偷懒。
@@ -961,16 +963,15 @@ DAE 侧 AE 宏走的是【完全不同的 args 世界】，别混用：
     "midi-qol": { "onUseMacroName": "[postActiveEffects]ItemMacro" }
   }
 }
-宏体骨架（抄改）：
-(async () => {
-  const me = canvas.tokens.controlled[0] ?? (typeof token !== "undefined" ? token : null);
-  if (!me) return;
-  const wf = (typeof workflow !== "undefined" && workflow) ? workflow : ((typeof MidiQOL !== "undefined") ? (MidiQOL.currentWorkflow ?? null) : null);
-  const target = Array.from(wf?.hitTargets ?? [])[0] ?? Array.from(wf?.targets ?? [])[0] ?? Array.from(game.user.targets ?? [])[0] ?? null;
-  if (!target) return;  // miss → hitTargets 空 → 天然「命中才触发」
-  // ... 你的效果逻辑 ...
-})();
-铁律：① miss 判定靠 hitTargets 空——切勿用 hitTargets>0 判命中（施放时 targets 也计入，会误判）；② AE 的 origin 必填；③ 宏里勿 JSON.stringify(token)（circular 崩），打日志用 console.log(对象)；④ identifier 只能英文数字破折号下划线；⑤ 先抄用户世界金标准（磁轭手铳等），别发明。
+宏体骨架（抄改；Foundry 脚本宏由 Macro#execute 编译进 AsyncFunction，顶层 await / return 直接可用，新写宏无需再包外层 IIFE）：
+const me = canvas.tokens.controlled[0] ?? (typeof token !== "undefined" ? token : null);
+if (!me) return;
+const wf = (typeof workflow !== "undefined" && workflow) ? workflow : ((typeof MidiQOL !== "undefined") ? (MidiQOL.currentWorkflow ?? null) : null);
+const target = Array.from(wf?.hitTargets ?? [])[0] ?? Array.from(wf?.targets ?? [])[0] ?? Array.from(game.user.targets ?? [])[0] ?? null;
+if (!target) return;  // miss → hitTargets 空 → 天然「命中才触发」
+// 读目标文档或坐标兼容 v14（Midi 14.8+ 目标集合改为 TokenDocument）：const td = target.document ?? target;
+// ... 你的效果逻辑（更新文档一律走 await doc.update(...)，禁止直接给 doc.system 赋值）...
+铁律：① miss 判定靠 hitTargets 空——切勿用 hitTargets>0 判命中（施放时 targets 也计入，会误判）；② AE 的 origin 必填；③ 宏里勿 JSON.stringify(token)（circular 崩），打日志用 console.log(对象)；④ identifier 只能英文数字破折号下划线；⑤ 中文/Babele 汉化环境识别物品或法术优先匹配 item.system.identifier 或 item.flags?.babele?.originalName，避免硬编码英文 item.name；⑥ 先抄用户世界金标准（磁轭手铳等），别发明。
 AI 实操：先用 foundry_create_entity{entityType:"Macro", data:{name,type:"script",command}} 建世界宏，再用 foundry_update_entity 改物品 flags；或直接 create_entity 建带完整 flags 的物品。`,
     aura: `【光环效果 auraeffects · 速查卡】
 ★ 光环不生效？先按这 4 条查（2026-10-07 实测：读模块源码 + 往返移动验证得出，非转述）：
@@ -1166,7 +1167,10 @@ ActiveEffect 关键字段：
 13. 【NPC 攻击加值别写死】武器活动 attack.ability="str" + damage.parts[].bonus="@mod"，dnd5e 自动加熟练
     （力17→+3，CR3 PB+2 ⇒ 命中+5、伤害 1d6+3）。写死数字 = 角色一升级就错。
 14. 【多重攻击不是 system.actions】是 feat 物品 + type:"utility" 活动（官方暮光审判官/铁卫都这么做），点了只提示，不会自动打两次。
-15. 【怪物免疫/语言的真实路径】system.traits.di.value / traits.ci.value / traits.languages.value —— **不是** attributes 下的 damage.immunities 那套旧路径（creature 主题骨架里那行是错的，已在主题顶部更正）。`,
+15. 【怪物免疫/语言的真实路径】system.traits.di.value / traits.ci.value / traits.languages.value —— **不是** attributes 下的 damage.immunities 那套旧路径（creature 主题骨架里那行是错的，已在主题顶部更正）。
+16. 【damage.parts[].number 只收纯整数】number 是 NumberField，动态骰数（如 @scale.rogue.sneak-attack）不可塞进 number，须启用 custom:{enabled:true, formula:"..."}。
+17. 【汉化 / Babele 环境勿硬编码英文 item.name】宏/自动化识别物品或法术优先匹配 item.system.identifier 或 item.flags?.babele?.originalName（从 Babele 合集包克隆必用 fromUuid(entry.uuid)，勿用 pack.getDocuments()，见坑表 L261）。
+18. 【手写子职/种族/背景 advancement 四坑】① system.advancement 必须是数组（ArrayField），写成对象 {id:{...}} 会被判非法并静默退回空数组 → 升级选项全空；② 先建子特性 Item → 用真实 uuid 建映射并校验非空，再写入父级 ItemGrant.configuration.items（禁写入 {uuid:undefined}）；③ 同等级特性合并进同一个 ItemGrant，子职必填 classIdentifier 指向主职 identifier；④ 特性 Item（type:"feat", system.type.value:"class"）勿写 advancement:{}（非法值，省略或写 []），classRestriction 勿写空串 ""（仅 "primary" / "secondary" 或省略；该校验项源自外部资料，5.3.3 实机待复核）。`,
     dae: `【DAE/AE 主动效果机制核心 · 出自用户资料库 data-dict §25/§26/§27】
 ⚠️ 2026-09-17 补【Effect Macro 模块】—— 这是「效果挂宏」的第三条路（与 DAE 的 macro.execute、midi 的物品宏都不同）：
   模块 id = effectmacro（作者 Zhell；manifest 里的 github.com/krbz999/effectmacro **已 404**，真源码在 git.gay/Zhell/effectmacro，Forgejo 自建站）。
@@ -1260,7 +1264,8 @@ ActiveEffect 本身就是 DAE 体系（DAE=Dynamic Active Effects 模块），ef
   出处：DAE 主分支（本次为核实专门浅克隆了仓库）。`,
     conditions: `【激活条件全集 · 出自用户资料库 data-dict §29 · 条件化自动化核心】
 适用于：midi「使用条件/激活效果条件」、触发行动「触发条件」、DAE「为真禁用/为假移除」、Optional .activation/.force。
-运算符：&& 与 · || 或 · ?? · ! · ==/=== · < <= > >=
+运算符：&& 与 · || 或 · ??（仅在 null/undefined 时取默认值，false 与 0 须按规则单独判）· ! · ==/=== · < <= > >=
+分清两处：活动「使用条件」（useConditionText）控制能否发起动作；「激活效果条件」（effectConditionText）控制单个目标是否挂上状态；两者随工作流阶段拿到的源/目标/命中/豁免上下文不同，应分别验证。
 高频变量：damageTypes.fire（本次伤害类型）；target.saved/.failedSave/.isHit/.raceOrType/.attributes.hp.value；workflow.diceRoll==20（攻击掷出20）/.isCritical/.attackMode/.saveDC/.castData.castLevel==4；raceOrType.includes("undead")（目标不死生物）；item.itemType=="spell"/"weapon"/"feat"；workflow.item.system.properties.has("mgc")；combatRound/combatTurn；isAttuned/isDeathSave
 就地函数：computeDistance(tokenUuid,targetUuid)<=10；checkNearby(CONST.TOKEN_DISPOSITIONS.HOSTILE,tokenUuid,5)（5尺内有敌）；findNearbyCount(...)
 逐字示例（直接抄改）：target.attributes.hp.value < target.attributes.hp.max/2（半血以下）；["lg","med","sm","tiny"].includes(target.traits.size)；target.statuses.frightened（目标被恐慌）；target.attributes.hp.value != target.attributes.hp.max（已损血）；target.items.some(i => i.name=="某物品")；["shortbow","longbow"].includes(workflow.item.system.type?.baseItem)
@@ -1377,13 +1382,16 @@ flags.midi-qol.optional.<NAME>.*（mode 0 自定义），NAME=唯一串（建议
 - 应用/移除效果时执行操作 → DAE 宏 macro.execute/itemMacro
 反应触发条件（反应行动 midi「使用条件」填 reaction==='...'）：preAttack(被攻击前)/isAttacked/isMissed/isHit/isDamaged/isHealed/isSave/isSaveSuccess/isSaveFail/"false"(仅手动)，可与 conditions 组合。
 「使用其他行动」（同一工作流，能用的行动有限）vs「触发行动」（独立工作流，可触发所有 midi 行动）二选一；触发行动四键：触发行动/触发条件（主工作流结束后评估）/触发目标/掷骰（视同谁掷）。
-挂宏位置：物品宏=物品标题栏 DIME；行动宏=行动标题栏「行动宏编辑器」或 midi 页底；世界宏=右侧栏 </>；角色使用宏=效果 flags.midi-qol.onUseMacroName "<A>,<B>"（A=ItemMacro/ActivityMacro/ActivityMacro.<标识符|uuid|名称>/世界宏名；B=传参）。`,
+挂宏位置：物品宏=物品标题栏 DIME；行动宏=行动标题栏「行动宏编辑器」或 midi 页底；世界宏=右侧栏 </>；角色使用宏=效果 flags.midi-qol.onUseMacroName "<A>,<B>"（A=ItemMacro/ActivityMacro/ActivityMacro.<标识符|uuid|名称>/世界宏名；B=传参）。
+三层分工：单活动逻辑放活动宏，整件物品工作流扩展放 Item OnUse，持有者所有相关工作流才用 Actor OnUse；派生活动按需设 automationOnly:true 并实测动作/充能/法术位只扣一次。
+多属性豁免注意：快进或第三方代掷时可能自动选最高调整值或回退第一项（以当前世界实测为准）；规则允许玩家自选的须保留选择入口。`,
     'overtime-activity': `【行动版 OverTime · v13 新机制 · 出自用户资料库 data-dict §23 · ⚠ 键名未坐实】
 效果 changes 挂 flags.midi-qol.ActivityOverTime，value 指一个【行动】：identifier（如 bleeding-save，跨世界稳，优先）或 uuid（合集内稳，跨世界会变）。
 比经典版（midi-over-time 主题）灵活：可每轮召唤/每轮逼一次检定/含 AoE。
 配方（流血：每回合掉血、过豁免移除）：
 1. 建豁免行动（体质 DC12、1d4 黯蚀、目标类型留空让 midi 覆盖）；该行动 midi 页设「Overtime 行动=true」+「回合开始」+「豁免移除」
-2. 攻击行动上指定要应用的效果，效果里挂 ActivityOverTime，value 填 bleeding-save（或该行动 uuid）
+2. 攻击行动上指定要应用的效果，效果里挂 ActivityOverTime（Override 模式），value 填 bleeding-save（或该行动 uuid）
+⚠️ 关键防坑：**单独在活动里勾选「Is Over Time」不会触发**，必须配合 Active Effect 的 Override 变更 flags.midi-qol.ActivityOverTime 指向该活动 Identifier 或可解析 UUID；搬运到跨世界时须重新核对 UUID / 活动引用。
 规则：调用前检查 attributes.hp.value>0；同一效果可多条按 回合开始→回合结束→优先级（低先）执行；沿用原始施法环数缩放；依赖行动应目标自身，含 AoE 选「光环/光环-半径·无模板」。
 ⚠ 键名大小写源文档自相矛盾（ActivityOverTime vs ActivityOvertime vs overTime），用户世界 0 实例——精确键名落 JSON 前必须实测或找样本确认，勿按本节直接写死。绝大多数持续伤害需求用经典版 OverTime 即可，需要每轮召唤/每轮检定/AoE 才上行动版。`,
     'probe': `【F12 控制台探针 · midi-qol workflow 运行时快照 · hook 签名已对 v13 globals.ts 核实】
@@ -1550,6 +1558,11 @@ flags.midi-qol.optional.<NAME>.*（mode 0 自定义），NAME=唯一串（建议
     automaticApplicationValue 只在无选择项时返回数据，否则仍需用户确认。
   ⇒ advancement: [] 空数组【安全、不报错】（item.mjs L127 _needsAdvancementMigration = Array.isArray(...)、L204-208 hasAdvancements 都是兼容性判断）。
     后果只是：class 升级时不触发任何授予/选择流程 —— 只少功能，不炸。
+  ⚠️ 手写 / 批量生成 subclass / race / background 必查 4 条：
+    ① system.advancement 必须是**数组**（ArrayField）；写成对象 {id:{...}} 会被校验打回并静默变空数组 → 升级选项全空；
+    ② 异步分步建链接：先创建全部子特性 Item（type:"feat", system.type.value:"class"，不写 advancement:{}）→ 收集真实 uuid 映射并校验非空 → 同等级特性合并进同一个 ItemGrant.configuration.items；
+    ③ subclass 必填 system.classIdentifier（如 "fighter"）匹配主职 identifier，否则升级界面选不到该子职；
+    ④ ItemGrant 的 classRestriction 勿写空串 ""（仅 "primary" / "secondary" 或省略；源自外部资料，5.3.3 实机待复核）。
 ⚠️ 2026-09-16 补【summon 运行时行为】（dnd5e summon.mjs，源码逐条核实）：
   落点 = 当前场景 Token（canvas.scene.createEmbeddedDocuments("Token", tokensData)，L211）；
   Actor 本体 = dnd5e.documents.Actor5e.fetchExisting(uuid, {origin:"flags.dnd5e.summon.origin"})（必要时从 compendium 导入）。
@@ -2104,6 +2117,16 @@ flags.dae.dontApply:true → DAE 施加时直接过滤掉该效果（GMAction.ts
 适用：批量导入 class / subclass / feat / 法术（identifier 依赖强）；验证附魔是否真生效；验证 summon 的 profile 是否匹配；
   验证 AE 条件表达式有没有被求值（改 actor 字段看效果 disabled 变不变）。
 不适用：纯字段写入（foundry_diff 就够，不必建卡 —— 别为了验证造垃圾数据）。
+
+【自动化不生效前置排查 + 端到端实测矩阵】
+■ 自动化完全不触发，先查客户端与依赖（别急着改物品数据）：
+  1) 检查相关客户端 Midi-QOL 设置的「Enable roll automation support」是否开启；
+  2) 核查 GM 端 / 玩家端的自动掷骰、命中判定、豁免判定、自动应用伤害与效果、专注跟踪开关；
+  3) 涉及「命中/豁免 → 上状态或持续伤害」时确认 DAE 模块已安装并启用（midi 源码 hasActivityEffects 强依赖 DAE，见 daelink 主题）；
+  4) 排查仍定位不了时，第一时间跑 foundry_reference{topic:"probe"} 的 F12 探针拿运行时快照。
+■ 复杂自动化 7 项实测矩阵（在测试场景双棋子跑全，确认每次使用只结算一次）：
+  命中 / 未命中 / 豁免成功 / 豁免失败 / 成功半伤 / 抗性或免疫 / 次数消耗与效果起止（NPC 能力从怪物卡测，玩家侧提示以玩家权限测）。
+■ 汇报纪律：静态结构检查（foundry_diff / foundry_inspect）与游戏内实测必须分开报告，不可把静态通过当成游戏内已生效。
 `,
     'exec-js': `【execute_js 专项 · 返回形状 / 黑名单替代写法 / 报错对照（2026-09-19 收入）】
 ■ 返回形状（★最容易吃暗亏的一条）
@@ -2134,9 +2157,11 @@ flags.dae.dontApply:true → DAE 施加时直接过滤掉该效果（GMAction.ts
 ■ 408 / 超时
   **超时 ≠ 没执行**（实测两次报 408 的调用其实都完整落库了）
   ⇒ 先用 foundry_search / foundry_get_entity 回读看数据在不在，**别直接改参数重跑**（会造重复文档）。
-■ 批量
+■ 批量与脚本卫生
   execute_js 里逐条 await item.update() 会把 relay 拖死（408）⇒ 分批（另见 bulk 主题）。
   一次 create 几百条会静默返回 0（世界内 Item.create 的已知行为）⇒ 分批 + 每批回报数量。
+  文档修改一律走 await doc.update({ "system.path": value })，禁止直接对 doc.system 赋值。
+  FilePicker v13/v14 兼容获取：const FP = foundry.applications?.apps?.FilePicker?.implementation ?? FilePicker（browse 返回的中文路径写入前须 decodeURIComponent，防 %25 二次编码，见坑表 L271）。
 `,
     'cpr': `【CPR（chris-premades）· 速查卡】
 ★ 三条接入途径，**先分清是走哪条再动手**：
@@ -2336,6 +2361,63 @@ CPR 依赖：midi-QOL、socketlib、DAE、Times-up、lib-wrapper。
   01_跑团工具\\FVTT技术资料\\dnd5e_classpack-cpr-mapping.json（477 条 collection/id/name/identifier/version —— 查 CPR identifier 用它）
   FVTT-data-dict-v9_1.md 的 §12-§22（CPR 自包含章节：设置依赖 / 通用特性 / 44 条字段目录 / select 全集 / 效果级选项 / 内嵌官方法术 / 自定义宏流程）
   插件包内置副本：lib/samples/08-法术与特性/dnd5e_classpack-cpr-mapping.json`,
+    'v14-compat': `【Foundry v14 / dnd5e 6.x / Midi-QOL 14.x 版本对照与破坏性变更 · 速查卡】
+⚠️ 红线：本工作区默认世界为 **Foundry 13.351 + dnd5e 5.3.3 + Midi-QOL 13.0.x**！
+本主题与 5.3.3 模板严格隔离，用途有二：① 拦截网上/外部教程里的 v14/6.1 写法（禁止反向污染 5.3.3）；② 排查或迁移 v14 世界时直接查表。
+• 版本分支对照：v13+5.2.4~5.3+Midi 13.0.x(v13) ｜ v14+5.3+Midi 14.0.x(v14) ｜ v14+6.0+Midi 14.6.x(dnd6) ｜ v14+6.1+Midi 14.7.x(dnd5e-6.1)
+• v14 破坏性变更：AE V2（changes→system.changes、mode 改字符串）｜ MeasuredTemplate 移除→Scene Region ｜ foundry.utils.* & Math.clamp ｜ _del/_replace/applyOperators ｜ CONFIG.statusEffects 按 id 索引
+• dnd5e 6.1 / Midi 14.8：system.rarities 数组（5.3.3 是单值 rarity）；Midi 14.8+ 目标集合改为 TokenDocument（宏内用 t.document ?? t 兼容）。
+━━━━ 以下为详情 ━━━━
+【Foundry v14 / dnd5e 6.x / Midi-QOL 14.x 详细对照表（来源：公开版本分支对照，非 5.3.3 实测）】
+
+■ 一、版本与 Midi-QOL 文档分支对照
+  | Foundry | dnd5e      | Midi-QOL                    | 文档分支    |
+  | 13      | 5.2.4–5.3  | 13.0.x（★当前线上默认环境）  | v13         |
+  | 14      | 5.3        | 14.0.x                      | v14         |
+  | 14      | 6.0        | 14.6.x（末版 14.6.14）       | dnd6        |
+  | 14      | 6.1        | 14.7.x / 14.8+              | dnd5e-6.1   |
+
+■ 二、反污染警戒（看到这些写法 = 属于 v14 / dnd5e 6.x，**不要照抄进 5.3.3**）
+  1. Active Effects V2（Foundry v14）：
+     · 变更字段从 changes 迁到 system.changes（5.3.3/v13 仍是顶层 changes）；
+     · 变更模式 mode 从数字（0~5）改为字符串："add" / "multiply" / "override" / "upgrade" / "downgrade" / "subtract" / "custom"。
+  2. dnd5e 6.0 / 6.1 字段变化：
+     · 珍稀度：6.1+ 用数组 system.rarities: ["veryRare"]；**5.3.3 仍是单值 system.rarity: "veryRare"**；
+     · 移速/感官：6.0+ 官方 wiki 常见 @attributes.movement.speeds.* 等路径，动手前以当前世界 schema 与 dnd5e-quickref（5.3.3 校准版）为准。
+  3. MeasuredTemplate 移除（Foundry v14）：
+     · 模板 Document 整体移除（v14–v15 仅留带警告 shim，v16 彻底删除），新建区域/光环改用 Scene Region（canvas.regions）。
+  4. Midi-QOL 14.8.0+ 目标集合变更：
+     · 14.7.0 默认工作流目标集合仍是画布 Token，14.8.0 起改为 TokenDocument；
+     · 跨版本宏读取目标坐标或 UUID 时统一防御：const td = t.document ?? t;
+  5. 全局工具函数与更新操作符（Foundry v14）：
+     · mergeObject / getProperty / setProperty / deepClone / expandObject / flattenObject / randomID / isNewerVersion 均收口至 foundry.utils.*；
+     · Math.clamped 改为 Math.clamp；
+     · "-=key" / "==key" 弃用，改用 _del 与 _replace({...})；foundry.utils.mergeObject 的 performDeletions 改为 applyOperators；
+     · CONFIG.statusEffects 按 id 索引，禁止整数组覆盖，追加自定义状态必须带字符串 id。`,
+    'damage-colors': `【BG3 伤害与治疗标准配色表 · 纯可选参考】
+⚠️ 适用边界（必读）：
+  · **仅供可选取色**：用于自定义聊天卡、DialogV2 弹窗、战术面板，或用户明确要求给伤害/治疗文案上色时参考。
+  · **不替代物品描述规范**：常规物品 / 怪物 / 法术的 system.description.value 仍严格执行工作区文案铁律（官方多 <p> 自然段 + dnd5e 原生 enricher 如 [[/damage 4d6 fire]]），不要擅自加行内 color 或把 enricher 改成死文字。
+
+浅色底用于白底文档/常规日志，深色底用于暗色卡片/HUD（同一界面保持一套）：
+  | 伤害/治疗类型 | English     | 浅色底  | 深色底  |
+  | 强酸          | Acid        | #8A8A00 | #80B000 |
+  | 钝击          | Bludgeoning | #58586F | #8C8C8C |
+  | 寒冷（冷冻）  | Cold        | #0091C2 | #3399CC |
+  | 火焰          | Fire        | #E05E00 | #EE5500 |
+  | 力场          | Force       | #C42B45 | #CC3333 |
+  | 闪电          | Lightning   | #2E6BE6 | #3366CC |
+  | 黯蚀          | Necrotic    | #339900 | #40B050 |
+  | 穿刺          | Piercing    | #58586F | #8C8C8C |
+  | 毒素          | Poison      | #6F9400 | #44BB00 |
+  | 心灵          | Psychic     | #C766B2 | #CC77AA |
+  | 光耀          | Radiant     | #C79A00 | #CCAA00 |
+  | 挥砍          | Slashing    | #58586F | #8C8C8C |
+  | 雷鸣          | Thunder     | #A03BE0 | #8844BB |
+  | 治疗 / 恢复   | Healing     | #00998C | #30BBBB |
+
+物理三类默认同色（#58586F / #8C8C8C）；确需细分时可选：钝击 #6B6B6B / 穿刺 #4F7186 / 挥砍 #8A5A5A（全篇统一）。
+示例：<span style="color:#E05E00">4d6 火焰</span>、<span style="color:#00998C">2d8 + 4 治疗</span>。`,
 };
 /**
  * 注册 foundry_reference 工具：一次本地调用返回精简模板，零 HTTP、零延迟。
@@ -2346,7 +2428,7 @@ export function registerReferenceTools(REG) {
     const topics = Object.keys(REFERENCE);
     const tool = {
         name: 'foundry_reference',
-        description: '内置 dnd5e 5.3.3 结构参考库（本地模板，零 HTTP 延迟，秒回省 token）。**建物品/加自动化/写怪物前先查这里，别再 search+get_entity 拉完整样本怪照抄（一次几十 KB 白花钱）。** 结构模板：weapon=武器物品（伤害骰放 damage.base 铁律）；roll-data=**动态引用 @公式总表**（写任何公式/DC/加值前先查，别写死数字）；save-activity=豁免活动（咬中过豁免中状态）；effect=ActiveEffect 自动化（statuses+changes）；creature=NPC 数值骨架（僵尸样例）；feat=被动特性物品；spell=法术物品；status-list=常用状态 id。效应配方：bonuses=加伤/减益/改动键速查；midi-over-time=持续伤害 OverTime；midi-flags=midi-qol 常用 flags+macroPass 表；other-activity=**活动间绑定 otherActivity**（多活动共存/连带结算/双伤害模型/automationOnly）；probe=**F12 控制台运行时探针**（midi workflow 五面快照，卡面全对但打起来不对时先跑它）；activity-types=**dnd5e 5.3.3 全部 12 种活动类型**（含三个常见误解 + 双形态武器正确做法）；activity-deep=**活动与工作流深层语义**（relevantLevel 等级门槛如何算 / check.dc 是判定线 / transform 变身骨架 / flags.dnd5e.scaling 升环 / 消费 flag 真键是 use.consumed / 活动 uuid 稳定契约 / 读改运行时值的正确时点）；midi-properties=**midiProperties 全部 29 键语义**；daelink=**物品级效果施加链**（命中→豁免→中毒，含 _id 一致性与「必须装 DAE」两条硬约束）；item-macro=物品宏三件套+宏体骨架；aura=光环效果；dae=DAE 主动效果机制（特殊时长/macro.execute/change-key 配方）；conditions=激活条件全集（运算符/变量/示例）；enchant=附魔键值（改物品/行动）+ **附魔活动 schema**（5.3.3 的 riders/restrictions/self）；optional=Optional 可选加值全集；trigger=自动化路由+反应触发/触发行动；overtime-activity=行动版 OverTime（⚠键名未坐实）；fx-anim=**特效与动画三件套**（AA 动画 flags / Sequencer 播放链 / TokenMagic 46 种滤镜，含两个易错点：是 .spriteScale() 不是 .scale()、TokenMagic 没有 DND 状态名）；item-fields=**物品字段补遗**（target 9 种模板各自读哪个尺寸字段 / consumption 6 种消耗来源与「池不足抛错阻止使用」/ identified 是纯展示层 / attunement 为 required 时未调谐会抑制全部 AE）；cpr=**CPR（chris-premades）**（通用特性 flags 两段式 / 内嵌官方法术 / 自定义宏 fork 六步 + 宏对象骨架 / ★嵌入式宏 Enable Embedded Macros Editing）。工作纪律：iron-rules=开工七铁律（先查证再动手）；pitfalls=高频坑速查（effects 层级/DC 两说/图标 404 等）。',
+        description: '内置 dnd5e 5.3.3 结构参考库（本地模板，零 HTTP 延迟，秒回省 token）。**建物品/加自动化/写怪物前先查这里，别再 search+get_entity 拉完整样本怪照抄（一次几十 KB 白花钱）。** 结构模板：weapon=武器物品（伤害骰放 damage.base 铁律）；roll-data=**动态引用 @公式总表**（写任何公式/DC/加值前先查，别写死数字）；save-activity=豁免活动（咬中过豁免中状态）；effect=ActiveEffect 自动化（statuses+changes）；creature=NPC 数值骨架（僵尸样例）；feat=被动特性物品；spell=法术物品；status-list=常用状态 id。效应配方：bonuses=加伤/减益/改动键速查；midi-over-time=持续伤害 OverTime；midi-flags=midi-qol 常用 flags+macroPass 表；other-activity=**活动间绑定 otherActivity**（多活动共存/连带结算/双伤害模型/automationOnly）；probe=**F12 控制台运行时探针**（midi workflow 五面快照，卡面全对但打起来不对时先跑它）；activity-types=**dnd5e 5.3.3 全部 12 种活动类型**（含三个常见误解 + 双形态武器正确做法）；activity-deep=**活动与工作流深层语义**（relevantLevel 等级门槛如何算 / check.dc 是判定线 / transform 变身骨架 / flags.dnd5e.scaling 升环 / 消费 flag 真键是 use.consumed / 活动 uuid 稳定契约 / 读改运行时值的正确时点）；midi-properties=**midiProperties 全部 29 键语义**；daelink=**物品级效果施加链**（命中→豁免→中毒，含 _id 一致性与「必须装 DAE」两条硬约束）；item-macro=物品宏三件套+宏体骨架；aura=光环效果；dae=DAE 主动效果机制（特殊时长/macro.execute/change-key 配方）；conditions=激活条件全集（运算符/变量/示例）；enchant=附魔键值（改物品/行动）+ **附魔活动 schema**（5.3.3 的 riders/restrictions/self）；optional=Optional 可选加值全集；trigger=自动化路由+反应触发/触发行动；overtime-activity=行动版 OverTime（⚠键名未坐实）；fx-anim=**特效与动画三件套**（AA 动画 flags / Sequencer 播放链 / TokenMagic 46 种滤镜，含两个易错点：是 .spriteScale() 不是 .scale()、TokenMagic 没有 DND 状态名）；item-fields=**物品字段补遗**（target 9 种模板各自读哪个尺寸字段 / consumption 6 种消耗来源与「池不足抛错阻止使用」/ identified 是纯展示层 / attunement 为 required 时未调谐会抑制全部 AE）；cpr=**CPR（chris-premades）**（通用特性 flags 两段式 / 内嵌官方法术 / 自定义宏 fork 六步 + 宏对象骨架 / ★嵌入式宏 Enable Embedded Macros Editing）。工作纪律：iron-rules=开工七铁律（先查证再动手）；pitfalls=高频坑速查（effects 层级/DC 两说/图标 404/advancement 与 Babele 坑等）；verify=测试卡法+自动化不生效排查开关+7项实测矩阵；v14-compat=Foundry v14/dnd5e 6.x/Midi 14.x 版本分支对照与破坏性变更警戒（与 5.3.3 隔离）；damage-colors=BG3 伤害/治疗标准配色表（纯可选参考，仅用于自定义面板/聊天卡，不覆盖物品描述规范）。',
         parameters: {
             type: 'object',
             properties: {
